@@ -16,6 +16,8 @@ export interface Env {
   COINGECKO_BASE_URL?: string
   COINGECKO_RPM?: string
   SOLANA_RPC_URL?: string
+  /** on | off; default on only with a provider SOLANA_RPC_URL (the public one blocks Workers) */
+  CHAIN_READS?: string
   SOLANA_RPC_RPS?: string
   SOL_INDEX_URL?: string
   EVM_INDEX_URL?: string
@@ -77,4 +79,16 @@ export function makeFetchers(env: Env, caches: Caches = { kv: noCache, blobs: no
       return m && { ...m, symbol: m.symbol || ((await cg.symbol(chain, asset).catch(() => null)) ?? `${asset.slice(0, 6)}…`) }
     },
   }
+}
+export * from './api.js'
+
+/**
+ * Whether reports read the chain (fees, rent, loop swaps, coverage check). Deferred by default:
+ * on only when CHAIN_READS=on, or when SOLANA_RPC_URL is a provider URL and CHAIN_READS is unset.
+ */
+export function chainReadsFrom(env: Env): boolean {
+  const flag = (env.CHAIN_READS ?? '').toLowerCase()
+  if (flag === 'on') return true
+  if (flag === 'off') return false
+  return !!env.SOLANA_RPC_URL && !env.SOLANA_RPC_URL.includes('api.mainnet-beta.solana.com')
 }

@@ -17,8 +17,9 @@ left out without a word.
 It is a new, separate feature of [YieldCircle](https://yieldcircle.io), built from
 1 December 2026.
 
-> Not tax advice. The tool records what happened, with reliable prices. It does not
-> decide how your country taxes it.
+> Not tax advice. The tool records what happened, with reliable prices. On top of that it
+> estimates the tax the lending income adds in Germany or the US
+> ([how](docs/tax-rules.md)); it is not a tax return.
 
 ## How CoinGecko API is used
 
@@ -66,6 +67,49 @@ pnpm check              # type check and tests (offline)
 pnpm report <wallet> [<wallet> …] --year 2026 --currency EUR
 ```
 
+### Quick start: paste an address
+
+```sh
+pnpm start              # API + website on http://127.0.0.1:8787, and a prompt here
+> <address> [<address> …] [2026] [EUR]
+```
+
+Each address you paste is run through the local API: the summary, positions and ledger print
+in the terminal, the CSVs are saved to `out/<address>-<year>-<currency>/`, and the same
+report opens in the browser at the link it prints. `--year` and `--currency` set the
+defaults; `pnpm dev` is the same server without the prompt.
+
+### The test console
+
+Enter one or more addresses, a year and a currency, and get the report: summary, positions,
+the ledger with its flags, the not-covered list with explorer links, the CSV downloads, and
+a tax estimate for Germany (report in EUR) or the US (report in USD): enter your other
+taxable income and it shows the extra tax, line by line, with its assumptions.
+`pnpm dev` runs the same API as the Worker on this machine, with the keys from `.env`. The
+page is in `web/` (plain HTML, CSS and JS) and the Worker serves it too; `?api=<url>` points
+it at another deployment.
+
+### The Worker on this machine
+
+```sh
+pnpm dev:worker         # http://localhost:8788
+```
+
+This runs the real Worker in Cloudflare's local runtime (`wrangler dev --local`): the
+page, the API, and report jobs on a local Queue, with KV and R2 simulated in
+`service/.wrangler/`. Keys come from `.env`; restart after changing it. It reads positions
+from the same 1delta position index the YieldCircle app uses.
+
+- **Chain reads are deferred by default.** Without a provider `SOLANA_RPC_URL`, reports are
+  index-only: every lending event, priced from CoinGecko, but no network fees, tips, rent,
+  loop swaps or coverage check (the report says so). `CHAIN_READS=on|off` forces it either
+  way; the CLI takes `--chain` / `--no-chain`. The public Solana endpoint cannot be used from
+  a Worker: it blocks requests carrying a `CF-Worker` header.
+- The script polls for file changes (`CHOKIDAR_USEPOLLING=1`), because a desktop with
+  many editors open can run out of inotify instances (`EMFILE`).
+
+### The command line
+
 `pnpm report` writes `yieldcircle-ledger.csv`, `koinly.csv`, `positions.csv` and
 `report.json` (summary, coverage, truncation) to `out/<year>-<currency>/` (or `--out`).
 `--no-coverage` skips the Solana coverage gate. Without `COINGECKO_API_KEY` it falls back
@@ -80,7 +124,8 @@ Responses are cached in `.cache/` (transactions for good, prices by window).
 core/      the pipeline as pure functions: events, coverage gate, tx detail, prices, rows,
            CSV exports. No I/O: every fetcher is passed in (core/src/types.ts, Fetchers).
 service/   fetchers (1delta index, Solana and EVM RPC, CoinGecko) and the Cloudflare Worker.
-cli/       pnpm report, pnpm record.
+cli/       pnpm report, pnpm record, pnpm dev (local API + test page).
+web/       the test page.
 fixtures/  reports recorded from mainnet, replayed offline by the golden test.
 ```
 
@@ -103,7 +148,8 @@ wrangler deploy
 ```
 
 `POST /report {wallets, year, currency}` → `{id}`; `GET /report/:id` → status and
-summary; `GET /report/:id/<name>.csv` → the file (`yieldcircle-ledger`, `koinly`,
+summary; `GET /report/:id/report.json` → rows, positions and coverage;
+`GET /report/:id/<name>.csv` → the file (`yieldcircle-ledger`, `koinly`,
 `positions`). Add an R2 lifecycle rule deleting `reports/` after 7 days.
 
 ## Screenshots _(to come)_
@@ -114,6 +160,7 @@ summary; `GET /report/:id/<name>.csv` → the file (`yieldcircle-ledger`, `koinl
 
 - [Design](docs/design.md): the pipeline, the row format, the architecture, the schedule.
 - [Implementation plan](docs/implementation-plan.md): milestones, tests, timeline, what gets cut first.
+- [Tax rules](docs/tax-rules.md): what the Germany and US estimates assume, the rates, the sources.
 - [Coverage](docs/coverage.md): how complete the Solana record is, measured.
 
 ## Attribution

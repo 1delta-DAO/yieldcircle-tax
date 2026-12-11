@@ -9,25 +9,27 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildReport, familyOf, koinlyCsv, ledgerCsv, positionsCsv } from '@yieldcircle-tax/core'
-import { makeFetchers } from '@yieldcircle-tax/service'
+import { chainReadsFrom, makeFetchers } from '@yieldcircle-tax/service'
 import { diskCache, loadEnv } from './env.js'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 
 function parseArgs(argv: string[]) {
   const wallets: string[] = []
-  const o = { year: new Date().getUTCFullYear(), currency: 'USD', out: '', coverage: true }
+  const o = { year: new Date().getUTCFullYear(), currency: 'USD', out: '', coverage: true, chain: undefined as boolean | undefined }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
     if (a === '--year') o.year = Number(argv[++i])
     else if (a === '--currency') o.currency = String(argv[++i]).toUpperCase()
     else if (a === '--out') o.out = String(argv[++i])
     else if (a === '--no-coverage') o.coverage = false
+    else if (a === '--chain') o.chain = true
+    else if (a === '--no-chain') o.chain = false
     else if (a === '--') continue
     else if (a.startsWith('--')) throw new Error(`unknown option ${a}`)
     else wallets.push(a)
   }
-  if (!wallets.length) throw new Error('usage: pnpm report <wallet> [...] --year 2026 --currency EUR [--out dir] [--no-coverage]')
+  if (!wallets.length) throw new Error('usage: pnpm report <wallet> [...] --year 2026 --currency EUR [--out dir] [--no-coverage] [--chain|--no-chain]')
   for (const w of wallets) familyOf(w)
   if (!Number.isInteger(o.year) || o.year < 2020) throw new Error(`bad --year ${o.year}`)
   return { wallets, ...o }
@@ -43,6 +45,7 @@ async function main() {
   let lastStage = ''
   const report = await buildReport(args.wallets, args.year, args.currency, f, {
     coverage: args.coverage,
+    chainReads: args.chain ?? chainReadsFrom(env),
     onProgress: (stage, done, total) => {
       if (stage !== lastStage || done === total || done % 25 === 0) process.stderr.write(`\r${stage}: ${done}/${total}   `)
       if (stage !== lastStage) lastStage = stage

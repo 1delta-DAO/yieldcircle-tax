@@ -175,3 +175,39 @@ describe('csv', () => {
     expect(csvField(null)).toBe('')
   })
 })
+
+describe('buildReport, index-only (chain reads deferred)', async () => {
+  const f = fakeWorld()
+  let chainCalls = 0
+  for (const m of ['tx', 'positionAccounts', 'signatures'] as const) {
+    const orig = f[m] as (...a: unknown[]) => Promise<unknown>
+    ;(f as any)[m] = (...a: unknown[]) => (chainCalls++, orig(...a))
+  }
+  const report = await buildReport([W], 2026, 'usd', f, { now: new Date('2026-12-11T00:00:00Z'), chainReads: false })
+
+  it('reads nothing from the chain and keeps every index event, priced', () => {
+    expect(chainCalls).toBe(0)
+    expect(report.rows.map((r) => r.type)).toEqual(['borrow', 'deposit', 'withdraw', 'repay', 'redeemed'])
+    expect(report.rows.every((r) => !r.flags.includes('tx_unread'))).toBe(true)
+    expect(report.rows[1]).toMatchObject({ value: 150, priceSource: 'coin' })
+  })
+  it('says once what is missing', () => {
+    expect(report.chainReads).toBe(false)
+    expect(report.truncated[0]!.reason).toMatch(/^Index-only report/)
+  })
+})
+
+describe('interest with incomplete history', () => {
+  it('is left out for a position whose protocol hit the index cap', async () => {
+    const f = fakeWorld()
+    const base = f.events
+    // every query comes back full: the split cannot finish, so KAMINO is truncated
+    f.events = async (w, fam, q) => {
+      const page = await base(w, fam, q)
+      return Array.from({ length: 500 }, (_, i) => page[i % page.length]!)
+    }
+    const report = await buildReport([W], 2026, 'usd', f, { now: new Date('2026-12-11T00:00:00Z'), chainReads: false })
+    expect(report.truncated.some((t) => t.protocol === 'KAMINO')).toBe(true)
+    expect(report.positions.every((p) => p.interest === null)).toBe(true)
+  })
+})

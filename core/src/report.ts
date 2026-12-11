@@ -2,7 +2,7 @@ import { CHAINS, canonicalAsset, nativeAsset } from './chains.js'
 import { coverageGate } from './coverage.js'
 import { protocolKeyOf, yearEvents } from './events.js'
 import { deriveFromIndex, loadPrices, priceGap, type PriceBook } from './prices.js'
-import { swapLegs } from './swaps.js'
+import { fillAmounts, lacksAmount, swapLegs } from './swaps.js'
 import { evmTxDetail } from './tx/evm.js'
 import { solanaTxDetail } from './tx/solana.js'
 import type {
@@ -56,6 +56,8 @@ export interface Report {
   positions: PositionSummary[]
   coverage: CoverageResult[]
   truncated: Truncation[]
+  /** false: index-only, no fees, rent, swap legs or coverage check (no chain reads) */
+  chainReads: boolean
   summary: ReportSummary
 }
 
@@ -77,6 +79,11 @@ export interface ReportOptions {
   onProgress?: Progress
   /** run the Solana coverage gate (default true) */
   coverage?: boolean
+  /**
+   * read transactions and accounts from the chain (default true). Off, the report holds the
+   * index's events only: no fees, rent, loop swaps or coverage check, and it says so once.
+   */
+  chainReads?: boolean
   concurrency?: number
 }
 
@@ -96,6 +103,7 @@ export async function buildReport(
   opts: ReportOptions = {},
 ): Promise<Report> {
   const progress: Progress = opts.onProgress ?? (() => {})
+  const chain = opts.chainReads !== false
   const conc = opts.concurrency ?? 6
   const drafts: Draft[] = []
   const coverage: CoverageResult[] = []
@@ -120,7 +128,7 @@ export async function buildReport(
 
     // the coverage gate: what the chain has and the index does not
     let setupTx: { sig: string; blockTs: string }[] = []
-    if (family === 'solana' && opts.coverage !== false) {
+    if (family === 'solana' && chain && opts.coverage !== false) {
       progress(`coverage ${wi + 1}/${wallets.length}`, 0, 1)
       const indexTx = new Set(ye.events.map((e) => e.txHash))
       const cov = await coverageGate({ wallet, year, indexTx }, f).catch((e) => {
@@ -156,6 +164,8 @@ export async function buildReport(
     let done = 0
     const txErrors: string[] = []
     const details = await mapLimit(txs, conc, async (t) => {
+      // with chain reads off, still read the few transactions whose amount the index lacks
+      if (!chain && !t.events.some(lacksAmount)) return null
       const raw = await f.tx(t.chain, t.hash).catch((e) => {
         txErrors.push(`${t.hash}: ${e instanceof Error ? e.message : e}`)
         return null
@@ -174,7 +184,7 @@ export async function buildReport(
         drafts.push({ ...blank(wallet, t.chain, t.hash, t.time ?? ''), venue: 'Setup', type: 'fee', flags: ['tx_unread'], logIndex: ORDER.fee })
         continue
       }
-      drafts.push(...(await txRows(wallet, t.chain, t.hash, t.events, d, tokenMeta)))
+      drafts.push(...(await txRows(wallet, t.chain, t.hash, t.events, d, tokenMeta, chain)))
     }
   }
 
@@ -194,7 +204,20 @@ export async function buildReport(
     truncated.push({ wallet: '', reason: `prices could not be loaded for ${book.errors.length} tokens (first: ${book.errors[0]})` })
   const rows = drafts.map((d) => priceRow(d, book)).sort(compareRows)
 
+  if (!chain)
+    truncated.unshift({
+      wallet: '',
+      reason: 'Index-only report: chain reads are off, so network fees, Jito tips, rent, loop swaps and the coverage check are not included.',
+    })
   const positions = summarizePositions(allEvents, rows, open)
+  // interest from incomplete history is wrong, not approximate: drop it where the index was capped
+  for (const p of positions) {
+    const protocol = protocolKeyOf(p.lenderKey)
+    const capped = truncated.some(
+      (t) => t.wallet === p.wallet && (t.protocol ? t.protocol === protocol : t.chain ? t.chain === p.chain : /index serves/.test(t.reason)),
+    )
+    if (capped) p.interest = null
+  }
   return {
     year,
     currency: currency.toUpperCase(),
@@ -204,6 +227,7 @@ export async function buildReport(
     positions,
     coverage,
     truncated,
+    chainReads: chain,
     summary: summarize(rows),
   }
 }
@@ -241,6 +265,7 @@ export async function txRows(
   events: IndexEvent[],
   d: TxDetail | null,
   tokenMeta: (chain: Chain, asset: string) => Promise<{ symbol: string; decimals: number } | null>,
+  chainReads = true,
 ): Promise<Draft[]> {
   const out: Draft[] = []
   const time = events[0]?.blockTs ?? d?.blockTs ?? ''
@@ -254,6 +279,8 @@ export async function txRows(
   // an EVM chain missing from the table: 18 decimals is the EVM norm; its price shows as missing
   const nat = native ?? { nativeSymbol: chain === 'solana' ? 'SOL' : 'NATIVE', nativeDecimals: chain === 'solana' ? 9 : 18 }
 
+  // an amount the index lacks is read from the transaction, before anything is built on it
+  const fill = d ? fillAmounts(d, events) : { filled: new Set<IndexEvent>(), open: new Set(events.filter(lacksAmount)) }
   for (const e of events) {
     const type = KIND_TO_ROW[e.kind]
     const known = e.decimals >= 0
@@ -267,7 +294,7 @@ export async function txRows(
       symbol: e.symbol,
       amount: known ? formatUnits(BigInt(e.amountRaw), e.decimals) : e.amountRaw,
       indexValueUsd: e.amountUsd,
-      flags: type ? [] : ['unmapped'],
+      flags: [...(type ? [] : (['unmapped'] as Flag[])), ...(fill.filled.has(e) ? (['amount_from_chain'] as Flag[]) : fill.open.has(e) ? (['amount_missing'] as Flag[]) : [])],
       logIndex: e.logIndex,
       seq: e.seq,
       decimalsKnown: known,
@@ -275,9 +302,11 @@ export async function txRows(
   }
   // the transaction could not be read: its fee, rent and swap legs are unknown, and the rows say so
   if (!d) {
-    for (const r of out) r.flags.push('tx_unread')
+    if (chainReads) for (const r of out) r.flags.push('tx_unread')
     return out
   }
+  // index-only report: the transaction was read for its amount alone
+  if (!chainReads) return out
 
   // swap legs: what the balance changes show beyond the index's events
   const decimalsOf = new Map<string, number>()
@@ -462,6 +491,7 @@ export function summarizePositions(
       venue: venueOf(e0),
       market: marketOf(e0),
       marketUid: e0.marketUid,
+      lenderKey: e0.lenderKey,
       position: e0.posId,
       side: e0.side,
       asset: e0.asset,

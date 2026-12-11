@@ -7,8 +7,10 @@
     "check": "bash scripts/check-public.sh && tsc -b && vitest run",
     "test": "vitest run",
     "report": "tsx cli/src/main.ts",
+    "start": "tsx cli/src/serve.ts",
+    "dev": "tsx cli/src/serve.ts --no-prompt",
     "record": "tsx cli/src/record.ts",
-    "dev:service": "pnpm --filter @yieldcircle-tax/service dev"
+    "dev:worker": "pnpm --filter @yieldcircle-tax/service dev"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>YieldCircle Tax Records</title>
+  <meta name="theme-color" content="#000000" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <a class="logo" href="/" aria-label="YieldCircle"><img src="/logo.svg" alt="YieldCircle" width="131" height="30" /></a>
+      <span class="product">Tax Records</span>
+      <span class="sp"></span>
+      <span class="tag">test console</span>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="card intake">
+      <h1>A priced record of your <em>DeFi lending year</em></h1>
+      <p class="lead">
+        Every deposit, withdrawal, borrow, repayment and liquidation, priced from CoinGecko at the
+        moment it happened, with the breakdowns your accountant asks for.
+      </p>
+      <form id="form">
+        <label for="wallets">Wallet addresses <span class="hint">Solana or EVM, one per line, up to 10</span></label>
+        <textarea id="wallets" rows="2" spellcheck="false" autocomplete="off" placeholder="Paste an address: So1ana… or 0x…" required></textarea>
+        <div class="row">
+          <div>
+            <label for="year">Tax year</label>
+            <select id="year"><option>2026</option><option>2025</option></select>
+          </div>
+          <div>
+            <label for="currency">Currency</label>
+            <select id="currency">
+              <option>USD</option><option selected>EUR</option><option>GBP</option><option>CHF</option>
+              <option>CAD</option><option>AUD</option><option>JPY</option><option>SGD</option>
+            </select>
+          </div>
+          <button id="go" type="submit">Build report</button>
+        </div>
+        <p id="formError" class="error" hidden></p>
+      </form>
+    </section>
+
+    <section id="progress" class="card" hidden>
+      <div class="progress-head"><span id="stage">Queued</span><span id="count"></span></div>
+      <div class="meter"><div id="meterFill"></div></div>
+      <p class="hint">A busy wallet can take a few minutes.</p>
+    </section>
+
+    <section id="failed" class="card error-card" hidden></section>
+
+    <section id="result" hidden>
+      <div class="result-head">
+        <div>
+          <h2 id="resultTitle">Report</h2>
+          <p class="hint mono" id="resultWallets"></p>
+        </div>
+        <div class="downloads" id="downloads"></div>
+      </div>
+
+      <div id="warnings"></div>
+
+      <a class="owed" id="owed" href="#taxCard" hidden></a>
+
+      <div class="hero" id="hero"></div>
+      <div class="stats" id="stats"></div>
+
+      <div class="card">
+        <div class="section-head">
+          <div>
+            <h3>Month by month</h3>
+            <p class="hint">Value at the time of each event, in <span class="cur"></span>.</p>
+          </div>
+          <div class="seg" role="tablist">
+            <button type="button" data-view="chart" aria-pressed="true">Chart</button>
+            <button type="button" data-view="table" aria-pressed="false">Table</button>
+          </div>
+        </div>
+        <div class="legend-row" id="monthLegend"></div>
+        <div id="monthChart" class="chart"></div>
+        <div id="monthTable" class="scroll" hidden></div>
+      </div>
+
+      <div class="card">
+        <div class="section-head">
+          <div>
+            <h3>Breakdown</h3>
+            <p class="hint" id="breakdownHint"></p>
+          </div>
+          <div class="seg" id="breakdownTabs" role="tablist">
+            <button type="button" data-by="venue" aria-pressed="true">By venue</button>
+            <button type="button" data-by="asset" aria-pressed="false">By asset</button>
+            <button type="button" data-by="chain" aria-pressed="false">By chain</button>
+          </div>
+        </div>
+        <div class="scroll" id="breakdown"></div>
+      </div>
+
+      <div class="card" id="taxCard">
+        <div class="section-head">
+          <div>
+            <h3>Tax estimate</h3>
+            <p class="hint">What the year's lending income adds to your income tax. An estimate, not a return and not tax advice.</p>
+          </div>
+          <div class="seg" id="taxTabs" role="tablist">
+            <button type="button" data-j="de" aria-pressed="true">Germany</button>
+            <button type="button" data-j="us" aria-pressed="false">United States</button>
+          </div>
+        </div>
+        <form id="taxForm" class="taxform">
+          <div>
+            <label for="taxIncome" id="taxIncomeLabel">Other taxable income</label>
+            <input id="taxIncome" type="number" min="0" step="100" inputmode="decimal" value="50000" />
+          </div>
+          <div data-for="de">
+            <label for="taxJoint">Assessment</label>
+            <select id="taxJoint"><option value="0">Single</option><option value="1">Joint (splitting)</option></select>
+          </div>
+          <div data-for="de">
+            <label for="taxChurch">Church tax</label>
+            <select id="taxChurch"><option value="0">None</option><option value="8">8 % (BY, BW)</option><option value="9">9 %</option></select>
+          </div>
+          <div data-for="de">
+            <label for="taxOther22">Other § 22 Nr. 3 income</label>
+            <input id="taxOther22" type="number" min="0" step="10" inputmode="decimal" value="0" />
+          </div>
+          <div data-for="us" hidden>
+            <label for="taxStatus">Filing status</label>
+            <select id="taxStatus"><option value="single">Single</option><option value="mfj">Married filing jointly</option></select>
+          </div>
+          <button type="submit">Estimate</button>
+        </form>
+        <p class="hint" id="taxIncomeHint"></p>
+        <div id="taxOut"></div>
+        <div class="consult" id="consult" hidden>
+          <div>
+            <h3>Report for your tax consultant</h3>
+            <p class="hint">Every position with its numbers, its transactions, the rule applied and what your consultant should check. Opens as a page you can print or save as PDF.</p>
+          </div>
+          <a id="consultLink" class="btn-pri" target="_blank" rel="noopener">Open the report</a>
+        </div>
+      </div>
+
+      <div class="card" id="notCoveredCard" hidden>
+        <h3>Not covered</h3>
+        <p class="hint">Found on chain but missing from the index. Not in the totals: check them in the explorer and add them by hand.</p>
+        <table class="tbl"><thead><tr><th>Date</th><th>Venue</th><th>Account</th><th>Instructions</th><th>Transaction</th></tr></thead>
+          <tbody id="notCovered"></tbody></table>
+      </div>
+
+      <div class="card">
+        <h3>Positions</h3>
+        <p class="hint">Supply: in = deposited, out = withdrawn. Borrow: in = borrowed, out = repaid. Interest (in tokens) only for positions closed in the year.</p>
+        <div class="scroll"><table class="tbl"><thead><tr>
+          <th>Venue</th><th>Market</th><th>Side</th><th>Asset</th><th class="num">In</th><th class="num">Out</th><th class="num">Interest</th><th>Status</th>
+        </tr></thead><tbody id="positions"></tbody></table></div>
+      </div>
+
+      <div class="card">
+        <div class="section-head">
+          <h3>Ledger</h3>
+          <div class="chips" id="chips"></div>
+        </div>
+        <div class="scroll"><table class="tbl"><thead><tr>
+          <th>Time (UTC)</th><th>Type</th><th>Venue</th><th class="num">Amount</th><th>Asset</th><th class="num">Price</th><th class="num">Value</th><th>Source</th><th>Flags</th><th>Tx</th>
+        </tr></thead><tbody id="rows"></tbody></table></div>
+        <p class="hint" id="rowsNote"></p>
+      </div>
+
+      <details class="card legend">
+        <summary>What the flags mean</summary>
+        <dl id="legend"></dl>
+      </details>
+    </section>
+  </main>
+
+  <div id="tip" class="tip" hidden></div>
+
+  <footer class="wrap">
+    <span>Prices by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko</a></span>
+    <span>Not tax advice: this records what happened. Your tax software or accountant applies the rules.</span>
+  </footer>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

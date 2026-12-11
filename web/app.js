@@ -1,0 +1,507 @@
+// The test console: POST /report, poll /report/:id, then draw report.json.
+// The API is this page's own origin, or ?api=https://… to point it at another deployment.
+const API = (new URLSearchParams(location.search).get('api') || '').replace(/\/$/, '')
+const $ = (id) => document.getElementById(id)
+
+const FLAGS = {
+  not_covered: 'On chain but not in the index: check it and add it by hand.',
+  no_price: 'No CoinGecko price at that time; the value is empty.',
+  derived: 'Priced from the index (underlying price × exchange rate), converted at CoinGecko FX.',
+  price_gap: 'CoinGecko and the index differ by more than 2 %.',
+  unmatched_delta: 'A balance change neither the index nor a swap explains (often a receipt or share token).',
+  amount_from_chain: 'The index had no amount for this event: it was read from the transaction.',
+  amount_missing: 'The index has no amount for this event and the transaction could not settle it: the row shows 0.',
+  unmapped: 'An event kind the report does not map; kept as its own type.',
+  rent_unrefunded: 'Rent paid this year and not refunded in it: SOL still locked in the account.',
+  rent_refund_elsewhere: 'A rent refund that went to another address.',
+  fee_paid_by_other: 'Someone else paid the network fee (a relayer or another signer).',
+  jito_tip: 'A tip to a Jito block builder.',
+  tx_failed: 'The transaction failed: only its fee applies.',
+  tx_unread: 'The transaction could not be read: its fees, rent and swaps are unknown.',
+}
+
+/** The four flows, in fixed categorical order (validated palette, slots 1–4). */
+const FLOWS = [
+  { type: 'deposit', label: 'Deposited', c: 'var(--s1)' },
+  { type: 'withdraw', label: 'Withdrawn', c: 'var(--s2)' },
+  { type: 'borrow', label: 'Borrowed', c: 'var(--s3)' },
+  { type: 'repay', label: 'Repaid', c: 'var(--s4)' },
+]
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+const short = (s, n = 6) => (s && s.length > 2 * n + 1 ? `${s.slice(0, n)}…${s.slice(-4)}` : s || '')
+const dash = '<span class="muted">–</span>'
+const fmt = (v, d = 2) => Number(v).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d })
+const money = (v, cur) => (v === null || v === undefined || v === '' ? dash : `${fmt(v)} ${esc(cur)}`)
+const compact = (v) =>
+  Math.abs(v) >= 1e6 ? `${fmt(v / 1e6, 1)}M` : Math.abs(v) >= 1e4 ? `${fmt(v / 1e3, 0)}k` : Math.abs(v) >= 1e3 ? `${fmt(v / 1e3, 1)}k` : fmt(v, 0)
+const num = (s) => {
+  if (s === null || s === undefined || s === '') return dash
+  const n = Number(s)
+  return Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: Math.abs(n) < 1 ? 8 : 4 }) : esc(s)
+}
+
+let report = null
+let filter = 'all'
+let breakdownBy = 'venue'
+
+// ---------- running a report ----------
+
+$('form').addEventListener('submit', async (e) => {
+  e.preventDefault()
+  const wallets = $('wallets').value.split(/[\s,]+/).map((w) => w.trim()).filter(Boolean)
+  $('formError').hidden = true
+  $('go').disabled = true
+  try {
+    const r = await fetch(`${API}/report`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ wallets, year: Number($('year').value), currency: $('currency').value }),
+    })
+    const body = await r.json()
+    if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`)
+    location.hash = body.id
+    follow(body.id)
+  } catch (err) {
+    $('formError').textContent = err.message
+    $('formError').hidden = false
+    $('go').disabled = false
+  }
+})
+
+async function follow(id) {
+  $('result').hidden = true
+  $('failed').hidden = true
+  $('progress').hidden = false
+  $('go').disabled = true
+  for (;;) {
+    const r = await fetch(`${API}/report/${id}`).catch(() => null)
+    if (!r || !r.ok) return showFailed(r && r.status === 404 ? 'This report is not here (reports are kept for 7 days).' : 'Could not reach the API.')
+    const s = await r.json()
+    if (s.wallets && !$('wallets').value) $('wallets').value = s.wallets.join('\n')
+    if (s.status === 'done') return loadReport(id)
+    if (s.status === 'failed') return showFailed(`The report failed: ${s.error}`)
+    const p = s.progress
+    $('stage').textContent = p ? p.stage.replace(/ \d+\/\d+$/, '').replace(/^\w/, (c) => c.toUpperCase()) : 'Queued'
+    $('count').textContent = p ? `${p.done} / ${p.total}` : ''
+    $('meterFill').style.width = p && p.total ? `${Math.round((100 * p.done) / p.total)}%` : '4%'
+    await new Promise((ok) => setTimeout(ok, 1200))
+  }
+}
+
+function showFailed(msg) {
+  $('progress').hidden = true
+  $('failed').textContent = msg
+  $('failed').hidden = false
+  $('go').disabled = false
+}
+
+async function loadReport(id) {
+  report = await (await fetch(`${API}/report/${id}/report.json`)).json()
+  report.id = id
+  $('progress').hidden = true
+  $('go').disabled = false
+  $('result').hidden = false
+  draw()
+}
+
+function txLink(chain, tx) {
+  const base = report.explorers?.[chain]
+  return base ? `<a class="mono" href="${esc(base + tx)}" target="_blank" rel="noopener">${esc(short(tx))}</a>` : `<span class="mono">${esc(short(tx))}</span>`
+}
+
+// ---------- aggregates ----------
+
+const chainName = (c) => ({ solana: 'Solana', 'eip155:1': 'Ethereum', 'eip155:10': 'OP Mainnet', 'eip155:56': 'BNB Chain', 'eip155:137': 'Polygon', 'eip155:143': 'Monad', 'eip155:8453': 'Base', 'eip155:42161': 'Arbitrum', 'eip155:43114': 'Avalanche' })[c] || c
+
+/** Sums value (currency), token amount and count per group and flow type. */
+function aggregate(rows, keyOf) {
+  const groups = new Map()
+  for (const r of rows) {
+    const k = keyOf(r)
+    if (k === null) continue
+    let g = groups.get(k)
+    if (!g) groups.set(k, (g = { key: k, total: 0, events: 0, unpriced: 0, flows: {} }))
+    const f = (g.flows[r.type] ??= { value: 0, amount: 0, n: 0 })
+    f.n++
+    g.events++
+    f.amount += Number(r.amount) || 0
+    if (r.value === null) g.unpriced++
+    else {
+      f.value += r.value
+      if (FLOWS.some((x) => x.type === r.type)) g.total += r.value
+    }
+  }
+  return [...groups.values()].sort((a, b) => b.total - a.total)
+}
+
+// ---------- drawing ----------
+
+function draw() {
+  const r = report
+  const s = r.summary
+  const cur = r.currency
+  const off = r.chainReads === false
+  document.querySelectorAll('.cur').forEach((el) => (el.textContent = cur))
+  $('resultTitle').textContent = `Tax year ${r.year} · ${cur}`
+  $('resultWallets').textContent = r.wallets.join(' · ')
+  $('downloads').innerHTML = ['yieldcircle-ledger', 'koinly', 'positions']
+    .map((n) => `<a href="${API}/report/${r.id}/${n}.csv" download><span aria-hidden="true">↓</span>${n}.csv</a>`).join('')
+  // capped index splits are one message, not one line per kind × protocol
+  const capped = (r.truncated || []).filter((t) => t.kind && t.protocol)
+  const notes = (r.truncated || []).filter((t) => !(t.kind && t.protocol)).map((t) => esc(t.reason))
+  if (capped.length) {
+    const kinds = [...new Set(capped.map((t) => t.kind))].join(', ')
+    const venues = [...new Set(capped.map((t) => t.protocol))].join(', ')
+    notes.push(`History may be incomplete: the index returns at most 500 events per query, and <b>${esc(kinds)}</b> on <b>${esc(venues)}</b> reached that limit. Older events of those kinds may be missing.`)
+  }
+  $('warnings').innerHTML = notes.map((t) => `<div class="warn"><span aria-hidden="true">⚠</span><span>${t}</span></div>`).join('')
+
+  // hero: the four flows
+  const all = aggregate(r.rows, () => 'all')[0] || { flows: {} }
+  $('hero').innerHTML = FLOWS.map(({ type, label, c }) => {
+    const f = all.flows[type] || { value: 0, n: 0 }
+    return `<div class="h" style="--c:${c}"><div class="k"><span class="sw"></span>${label}</div>
+      <div class="v">${fmt(f.value)}<small>${esc(cur)}</small></div>
+      <div class="s">${f.n} ${f.n === 1 ? 'event' : 'events'}</div></div>`
+  }).join('')
+  const liq = all.flows.liquidation
+  const priced = s.prices.coin + s.prices.onchain + s.prices.derived
+  const pricedOf = priced + s.prices.none
+  const stats = [
+    `<b>${s.rows.toLocaleString()}</b> rows in <b>${s.transactions.toLocaleString()}</b> transactions`,
+    `<b>${pricedOf ? Math.round((100 * priced) / pricedOf) : 100}%</b> priced (${s.prices.coin} CoinGecko${s.prices.onchain ? `, ${s.prices.onchain} onchain` : ''}${s.prices.derived ? `, ${s.prices.derived} derived` : ''})`,
+    liq ? `<b>${liq.n}</b> liquidations, <b>${money(liq.value, cur)}</b>` : null,
+    off ? 'fees, rent and coverage: <b>not read</b> (index-only)' : `fees <b>${money(s.feesValue, cur)}</b>`,
+    off ? null : `rent locked <b>${num(s.rentLocked)} SOL</b>`,
+    off ? null : `not covered <b>${s.notCovered}</b>`,
+    `<b>${r.rows.filter((x) => x.flags.length).length}</b> flagged rows`,
+  ].filter(Boolean)
+  $('stats').innerHTML = stats.map((x) => `<span>${x}</span>`).join('')
+
+  drawMonths()
+  drawBreakdown()
+  setJurisdiction(cur === 'USD' ? 'us' : 'de')
+
+  const missing = (r.coverage || []).flatMap((c) => c.missing.filter((m) => m.class !== 'setup'))
+  $('notCoveredCard').hidden = missing.length === 0
+  $('notCovered').innerHTML = missing.map((m) => `<tr>
+      <td>${esc(m.blockTs.slice(0, 10))}</td><td>${esc(m.venue)}</td><td class="mono">${esc(short(m.account))}</td>
+      <td>${esc(m.instructions.join(', ') || '–')}</td><td>${txLink('solana', m.sig)}</td></tr>`).join('')
+
+  $('positions').innerHTML = r.positions.map((p) => `<tr>
+      <td>${esc(p.venue)}</td><td>${esc(p.market)}</td><td>${esc(p.side)}</td><td>${esc(p.symbol)}</td>
+      <td class="num">${num(p.in.amount)}<span class="sub">${money(p.in.value, cur)}</span></td>
+      <td class="num">${num(p.out.amount)}<span class="sub">${money(p.out.value, cur)}</span></td>
+      <td class="num">${p.interest === null ? dash : `${num(p.interest)} <span class="muted">${esc(p.symbol)}</span>`}</td>
+      <td>${esc(p.status)}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">No positions in this year.</td></tr>'
+
+  const types = [...new Set(r.rows.map((x) => x.type))]
+  $('chips').innerHTML = ['all', ...types, 'flagged']
+    .map((t) => `<button type="button" data-t="${esc(t)}" aria-pressed="${t === filter}">${esc(t.replace('_', ' '))}</button>`).join('')
+  $('chips').onclick = (e) => {
+    const t = e.target.closest('button')?.dataset.t
+    if (t) {
+      filter = t
+      $('chips').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.t === t)))
+      drawRows()
+    }
+  }
+  drawRows()
+  $('legend').innerHTML = Object.entries(FLAGS).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')
+}
+
+/** Months of the year, up to the last month with data or the current month. */
+function monthData() {
+  const r = report
+  const byMonth = aggregate(r.rows, (x) => (x.time.slice(0, 4) === String(r.year) ? Number(x.time.slice(5, 7)) - 1 : null))
+  const now = new Date()
+  let last = now.getUTCFullYear() === r.year ? now.getUTCMonth() : 11
+  for (const g of byMonth) last = Math.max(last, g.key)
+  return Array.from({ length: last + 1 }, (_, m) => byMonth.find((g) => g.key === m) || { key: m, flows: {}, events: 0, total: 0 })
+}
+
+function drawMonths() {
+  const cur = report.currency
+  const months = monthData()
+  $('monthLegend').innerHTML = FLOWS.map((f) => `<span><i class="sw" style="--c:${f.c}"></i>${f.label}</span>`).join('')
+
+  // geometry
+  const W = 1040, H = 280, L = 52, R = 8, T = 12, B = 26
+  const pw = W - L - R, ph = H - T - B
+  const max = Math.max(1, ...months.flatMap((m) => FLOWS.map((f) => m.flows[f.type]?.value || 0)))
+  const step = niceStep(max / 4)
+  const top = Math.ceil(max / step) * step
+  const y = (v) => T + ph - (v / top) * ph
+  const slot = pw / months.length
+  const groupW = Math.min(slot * 0.72, 88)
+  const gap = 2
+  const barW = (groupW - gap * (FLOWS.length - 1)) / FLOWS.length
+
+  let svg = ''
+  for (let v = 0; v <= top + 1e-9; v += step)
+    svg += `<line class="gridline" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${compact(v)}</text>`
+  months.forEach((m, i) => {
+    const x0 = L + i * slot + (slot - groupW) / 2
+    FLOWS.forEach((f, j) => {
+      const v = m.flows[f.type]?.value || 0
+      if (v <= 0) return
+      const h = Math.max(1, T + ph - y(v))
+      svg += barPath(x0 + j * (barW + gap), T + ph - h, barW, h, f.c)
+    })
+    svg += `<text class="axis" x="${L + i * slot + slot / 2}" y="${H - 8}" text-anchor="middle">${MONTHS[m.key]}</text>`
+    svg += `<rect class="hit" data-m="${i}" x="${L + i * slot}" y="${T}" width="${slot}" height="${ph}" rx="6"/>`
+  })
+  svg += `<line class="baseline" x1="${L}" x2="${W - R}" y1="${T + ph}" y2="${T + ph}"/>`
+  $('monthChart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Deposited, withdrawn, borrowed and repaid per month, in ${esc(cur)}">${svg}</svg>`
+
+  // hover: one tooltip per month listing all four flows
+  const tip = $('tip')
+  $('monthChart').onmousemove = (e) => {
+    const hit = e.target.closest('.hit')
+    $('monthChart').querySelectorAll('.hit.on').forEach((h) => h !== hit && h.classList.remove('on'))
+    if (!hit) return (tip.hidden = true)
+    hit.classList.add('on')
+    const m = months[Number(hit.dataset.m)]
+    tip.innerHTML = `<div class="t">${MONTHS[m.key]} ${report.year}</div>` +
+      FLOWS.map((f) => {
+        const x = m.flows[f.type]
+        return `<div class="l"><span><i class="sw" style="--c:${f.c}"></i>${f.label}</span><b>${x ? money(x.value, cur) : dash}</b></div>`
+      }).join('') + `<div class="l muted" style="margin-top:6px"><span>Events</span><b>${m.events}</b></div>`
+    tip.hidden = false
+    const pad = 14
+    const tw = tip.offsetWidth, th = tip.offsetHeight
+    tip.style.left = `${Math.min(e.clientX + pad, innerWidth - tw - 8)}px`
+    tip.style.top = `${Math.max(8, e.clientY - th - pad)}px`
+  }
+  $('monthChart').onmouseleave = () => {
+    tip.hidden = true
+    $('monthChart').querySelectorAll('.hit.on').forEach((h) => h.classList.remove('on'))
+  }
+
+  // the table view: same numbers
+  $('monthTable').innerHTML = `<table class="tbl"><thead><tr><th>Month</th>${FLOWS.map((f) => `<th class="num">${f.label}</th>`).join('')}<th class="num">Events</th></tr></thead><tbody>${months
+    .map((m) => `<tr><td>${MONTHS[m.key]}</td>${FLOWS.map((f) => `<td class="num">${m.flows[f.type] ? money(m.flows[f.type].value, cur) : dash}</td>`).join('')}<td class="num">${m.events || dash}</td></tr>`)
+    .join('')}</tbody></table>`
+
+  document.querySelectorAll('[data-view]').forEach((b) => {
+    b.onclick = () => {
+      const table = b.dataset.view === 'table'
+      $('monthTable').hidden = !table
+      $('monthChart').hidden = table
+      $('monthLegend').hidden = table
+      document.querySelectorAll('[data-view]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
+    }
+  })
+}
+
+/** A bar with 4px rounded top corners, square at the baseline. */
+function barPath(x, y, w, h, c) {
+  const r = Math.min(4, w / 2, h)
+  return `<path fill="${c}" d="M${x},${y + h} V${y + r} Q${x},${y} ${x + r},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h} Z"/>`
+}
+
+function niceStep(raw) {
+  const p = 10 ** Math.floor(Math.log10(raw || 1))
+  const n = raw / p
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p
+}
+
+function drawBreakdown() {
+  const r = report
+  const cur = r.currency
+  const keyOf = { venue: (x) => x.venue || '—', asset: (x) => (x.asset ? `${x.symbol || short(x.asset)}` : null), chain: (x) => chainName(x.chain) }[breakdownBy]
+  const rows = r.rows.filter((x) => FLOWS.some((f) => f.type === x.type) || x.type === 'liquidation')
+  const groups = aggregate(rows, keyOf)
+  const grand = groups.reduce((s, g) => s + g.total, 0) || 1
+  const showTokens = breakdownBy === 'asset'
+  $('breakdownHint').textContent = showTokens
+    ? 'Per asset: token amounts, and their value at the time of each event.'
+    : `Value at the time of each event, in ${cur}. Share = this ${breakdownBy}'s part of all four flows.`
+
+  const cell = (g, type) => {
+    const f = g.flows[type]
+    if (!f) return `<td class="num">${dash}</td>`
+    return showTokens
+      ? `<td class="num">${num(f.amount)}<span class="sub">${money(f.value, cur)}</span></td>`
+      : `<td class="num">${money(f.value, cur)}<span class="sub">${f.n} ${f.n === 1 ? 'event' : 'events'}</span></td>`
+  }
+  const totals = { flows: {} }
+  for (const g of groups) for (const [t, f] of Object.entries(g.flows)) {
+    const x = (totals.flows[t] ??= { value: 0, amount: 0, n: 0 })
+    x.value += f.value
+    x.amount += f.amount
+    x.n += f.n
+  }
+  const hasLiq = groups.some((g) => g.flows.liquidation)
+  const cols = [...FLOWS, ...(hasLiq ? [{ type: 'liquidation', label: 'Liquidated' }] : [])]
+  $('breakdown').innerHTML = `<table class="tbl"><thead><tr><th>${breakdownBy[0].toUpperCase() + breakdownBy.slice(1)}</th>${cols
+    .map((f) => `<th class="num">${f.c ? `<span class="sw" style="--c:${f.c};margin-right:6px"></span>` : ''}${f.label}</th>`).join('')}${
+    showTokens ? '' : '<th class="num">Share</th>'}</tr></thead><tbody>${groups
+    .map((g) => {
+      const pct = (100 * g.total) / grand
+      return `<tr><td><b>${esc(g.key)}</b>${g.unpriced ? `<span class="sub">${g.unpriced} unpriced</span>` : ''}</td>${cols.map((f) => cell(g, f.type)).join('')}${
+        showTokens ? '' : `<td class="num"><div class="share"><i style="width:${Math.max(2, pct * 0.8)}px"></i>${fmt(pct, 1)}%</div></td>`}</tr>`
+    })
+    .join('')}</tbody>${
+    showTokens || groups.length < 2 ? '' : `<tfoot><tr><td>Total</td>${cols.map((f) => `<td class="num">${totals.flows[f.type] ? money(totals.flows[f.type].value, cur) : dash}</td>`).join('')}<td></td></tr></tfoot>`
+  }</table>`
+
+  $('breakdownTabs').onclick = (e) => {
+    const by = e.target.closest('button')?.dataset.by
+    if (!by) return
+    breakdownBy = by
+    $('breakdownTabs').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.by === by)))
+    drawBreakdown()
+  }
+}
+
+function drawRows() {
+  const all = report.rows.filter((x) => filter === 'all' || (filter === 'flagged' ? x.flags.length : x.type === filter))
+  const shown = all.slice(0, 500)
+  $('rows').innerHTML = shown.map((x) => `<tr>
+      <td class="mono">${esc(x.time.slice(0, 16).replace('T', ' '))}</td>
+      <td class="type">${esc(x.type.replace('_', ' '))}</td>
+      <td>${esc(x.venue)}</td>
+      <td class="num">${num(x.amount)}</td>
+      <td>${esc(x.symbol || short(x.asset))}</td>
+      <td class="num">${x.price === null ? dash : num(x.price)}</td>
+      <td class="num">${money(x.value, x.currency)}</td>
+      <td class="muted">${esc(x.priceSource ?? '')}${x.granularity && x.granularity !== 'event' ? ` · ${esc(x.granularity)}` : ''}</td>
+      <td>${x.flags.map((f) => `<span class="flag" title="${esc(FLAGS[f] || '')}">${esc(f)}</span>`).join('')}</td>
+      <td>${txLink(x.chain, x.tx)}</td></tr>`).join('')
+  $('rowsNote').textContent = all.length > shown.length ? `Showing the first ${shown.length} of ${all.length} rows; the CSV has them all.` : `${all.length} rows.`
+}
+
+// ---------- tax estimate ----------
+
+const TAX = {
+  de: { cur: 'EUR', income: 'Other taxable income (zvE)', hint: 'Zu versteuerndes Einkommen from everything else, in EUR (after Werbungskosten, Sonderausgaben, allowances). § 22 Nr. 3: staking, other lending and similar income, which counts against the same € 256 Freigrenze.' },
+  us: { cur: 'USD', income: 'Other taxable income', hint: 'Federal taxable income from everything else, in USD, after the standard or itemized deduction. Federal only: no state tax.' },
+}
+let jurisdiction = 'de'
+const pct = (v) => (v === null || v === undefined ? dash : `${(v * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })} %`)
+const KIND = { income: 'income', interest_paid: 'interest paid', disposal: 'disposal', review: 'review' }
+
+function setJurisdiction(j) {
+  jurisdiction = j
+  for (const b of $('taxTabs').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.j === j))
+  for (const el of $('taxForm').querySelectorAll('[data-for]')) el.hidden = el.dataset.for !== j
+  $('taxIncomeLabel').textContent = `${TAX[j].income}, ${TAX[j].cur}`
+  $('taxIncomeHint').textContent = TAX[j].hint
+  estimate()
+}
+$('taxTabs').onclick = (e) => {
+  const b = e.target.closest('button')
+  if (b) setJurisdiction(b.dataset.j)
+}
+$('taxForm').addEventListener('submit', (e) => {
+  e.preventDefault()
+  estimate()
+})
+
+async function estimate() {
+  const out = $('taxOut')
+  if (!report) return
+  const t = TAX[jurisdiction]
+  if (report.currency !== t.cur) {
+    out.innerHTML = `<div class="warn">A ${jurisdiction === 'de' ? 'German' : 'US'} estimate needs the report in ${t.cur}: build it again with currency ${t.cur}.</div>`
+    $('owed').hidden = $('consult').hidden = true
+    return
+  }
+  const q = new URLSearchParams({ jurisdiction, income: $('taxIncome').value || '0' })
+  if (jurisdiction === 'de') {
+    q.set('joint', $('taxJoint').value)
+    q.set('church', $('taxChurch').value)
+    q.set('other22', $('taxOther22').value || '0')
+  } else q.set('status', $('taxStatus').value)
+  const r = await fetch(`${API}/report/${report.id}/tax?${q}`)
+  const e = await r.json()
+  if (!r.ok) {
+    out.innerHTML = `<div class="warn">${esc(e.error || `HTTP ${r.status}`)}</div>`
+    $('owed').hidden = $('consult').hidden = true
+    return
+  }
+  $('consultLink').href = `${API}/report/${report.id}/tax-report.html?${q}`
+  $('consult').hidden = false
+  drawTax(e)
+}
+
+const OUTCOME = { income: 'income', cost: 'interest paid', none: 'no tax effect', open: 'open', review: 'review' }
+const CERTAINTY = { law: 'statute', guidance: 'official guidance', unsettled: 'not settled', method: 'method of this report', data: 'data' }
+
+function ruleHtml(r) {
+  return `<div class="rule"><div class="rule-t">${esc(r.title)}<span class="cert ${r.certainty}">${CERTAINTY[r.certainty]}</span></div>
+    <p>${esc(r.why)}</p>
+    <p class="basis">${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.basis)}</a>` : esc(r.basis)}</p></div>`
+}
+
+function drawTax(e) {
+  const cur = e.currency
+  const rules = new Map(e.rules.map((r) => [r.id, r]))
+  const free = e.taxableIncome < e.totals.income
+  const country = e.jurisdiction === 'de' ? 'Germany' : 'United States'
+
+  // the header: what is owed, before anything else
+  $('owed').hidden = false
+  $('owed').innerHTML = `<div><div class="k">Estimated tax owed · ${country} ${e.year}</div><div class="v">${fmt(e.tax)}<small>${esc(cur)}</small></div></div>
+    <div class="why">${esc(e.steps.slice(0, 2).map((s) => s.text).join(' '))}<span class="more">See why, position by position ↓</span></div>`
+
+  const tiles = [
+    { k: 'Lending income', v: money(e.totals.income, cur), s: ((n) => `${n} ${n === 1 ? 'item' : 'items'} counted`)(e.items.filter((i) => i.kind === 'income' && i.counted).length) },
+    { k: 'Taxable', v: money(e.taxableIncome, cur), s: free ? 'below the € 256 Freigrenze' : 'added to your other income' },
+    { k: 'Estimated tax owed', v: money(e.tax, cur), s: `effective ${pct(e.effectiveRate)} on the income`, main: true },
+    { k: 'Marginal rate', v: pct(e.marginalRate), s: free ? 'once over the Freigrenze' : 'on the next unit of income' },
+  ]
+  const lines = e.lines.map((l) => `<tr><td>${esc(l.label)}</td><td class="num">${money(l.amount, cur)}</td></tr>`).join('')
+  const steps = e.steps.map((s) => `<li>${esc(s.text)}${s.rules.map((id) => rules.get(id)).filter(Boolean).map((r) => ` <span class="ref" title="${esc(r.why)}">${esc(r.basis)}</span>`).join('')}</li>`).join('')
+  const positions = e.positions.map((p) => `<details class="pos">
+      <summary>
+        <span class="pos-n"><b>${esc(p.venue)}</b><span class="sub">${esc(p.market)} · ${esc(p.side)} ${esc(p.symbol)}</span></span>
+        <span class="kind ${p.outcome}">${OUTCOME[p.outcome]}</span>
+        <span class="pos-s">${esc(p.summary)}</span>
+        <span class="pos-v">${p.value === null ? '' : money(p.value, cur)}</span>
+      </summary>
+      <div class="pos-body">
+        <div><div class="lbl">The numbers</div><ul class="tax-notes">${p.facts.map((f) => `<li>${esc(f)}</li>`).join('')}</ul></div>
+        <div><div class="lbl">The rules applied</div>${p.rules.map((id) => rules.get(id)).filter(Boolean).map(ruleHtml).join('')}</div>
+      </div></details>`).join('')
+  const singles = e.items.filter((i) => !i.ref)
+  const items = singles.map((i) => `<tr class="${i.counted || i.kind === 'income' ? '' : 'dim'}">
+      <td class="mono nowrap">${esc((i.date || '').slice(0, 10)) || dash}</td>
+      <td><span class="kind ${i.kind}">${KIND[i.kind]}</span></td>
+      <td>${esc(i.venue)}<span class="sub">${esc(i.market)}</span></td>
+      <td class="num">${num(i.amount)} <span class="muted">${esc(i.symbol)}</span></td>
+      <td class="num">${money(i.value, cur)}</td>
+      <td>${i.counted ? '<span class="ok">counted</span>' : '<span class="muted">not counted</span>'}</td>
+      <td class="muted">${esc(i.treatment)}</td></tr>`).join('')
+  const other = [
+    e.totals.interestPaid ? `Interest paid on loans: ${money(e.totals.interestPaid, cur)} (not deducted).` : null,
+    e.totals.disposals ? `Disposals (liquidations, swaps): ${money(e.totals.disposals, cur)} of proceeds; the gain needs your cost basis.` : null,
+    e.totals.review ? `To review (interest unknown or implausible): ${money(e.totals.review, cur)}, not counted.` : null,
+  ].filter(Boolean)
+  $('taxOut').innerHTML = `
+    <div class="tax-tiles">${tiles.map((x) => `<div class="tile${x.main ? ' main' : ''}"><div class="k">${x.k}</div><div class="v">${x.v}</div><div class="s">${esc(x.s)}</div></div>`).join('')}</div>
+    <div class="tax-cols">
+      <div>
+        <h3>The tax, line by line</h3>
+        <table class="tbl"><tbody>${lines}</tbody><tfoot><tr><td>Total</td><td class="num">${money(e.tax, cur)}</td></tr></tfoot></table>
+        ${other.length ? `<ul class="tax-notes">${other.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}
+      </div>
+      <div>
+        <h3>Why this figure</h3>
+        <ol class="tax-notes steps">${steps}</ol>
+      </div>
+    </div>
+    <h3 style="margin-top:20px">Position by position</h3>
+    <p class="hint">Each position, what it comes to for tax, and the rule that decides it. Open one to see the numbers and the reasoning.</p>
+    <div class="pos-list">${positions || '<p class="muted">No positions in this year.</p>'}</div>
+    ${singles.length ? `<h3 style="margin-top:20px">Single events</h3>
+    <div class="scroll"><table class="tbl"><thead><tr><th>Date</th><th>Kind</th><th>Venue</th><th class="num">Amount</th><th class="num">Value</th><th></th><th>Treatment</th></tr></thead><tbody>${items}</tbody></table></div>` : ''}
+    <details class="assume"><summary>Assumptions and sources</summary>
+      <ul class="tax-notes">${e.caveats.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
+      <p class="hint">Sources: ${e.sources.map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a>`).join(' · ')}</p></details>`
+}
+
+if (location.hash.length > 1) follow(location.hash.slice(1))

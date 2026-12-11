@@ -3,6 +3,10 @@ main = "src/worker.ts"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
 
+# the test page; requests that match no file fall through to the API
+[assets]
+directory = "../web"
+
 [vars]
 COINGECKO_BASE_URL = "https://pro-api.coingecko.com/api/v3"
 SOL_INDEX_URL = "https://sol-positions.1delta.io"

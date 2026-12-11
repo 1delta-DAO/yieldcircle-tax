@@ -89,6 +89,8 @@ export type Flag =
   | 'fee_paid_by_other'
   | 'unmapped'
   | 'unmatched_delta'
+  | 'amount_from_chain'
+  | 'amount_missing'
   | 'jito_tip'
   | 'tx_failed'
   | 'tx_unread'
@@ -132,6 +134,7 @@ export interface PositionSummary {
   venue: string
   market: string
   marketUid: string
+  lenderKey: string
   position: string
   side: string
   asset: string

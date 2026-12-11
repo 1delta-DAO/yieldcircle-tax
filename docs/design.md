@@ -25,11 +25,12 @@ history for is listed as not covered. It never shows up as a gap nobody mentions
 
 ### What it is not
 
-- **Not tax advice, and no tax calculation.** It does not compute capital gains by lot
-  (FIFO, HIFO and so on), and it does not decide whether a deposit into a lending market
-  counts as a disposal where the user lives. It records the facts with reliable prices;
-  the user's tax software or accountant applies the rules. Lot-based gains are a stretch
-  goal (see § Later).
+- **Not tax advice, and not a tax return.** It does not compute capital gains by lot
+  (FIFO, HIFO and so on). It records the facts with reliable prices; the user's tax software
+  or accountant applies the rules. The one calculation it makes is an *estimate* of the
+  income tax the year's lending income adds, for Germany and the United States, on top of
+  other income the user states, with every assumption shown
+  ([tax-rules.md](tax-rules.md)). Lot-based gains are a stretch goal (see § Later).
 - Not a wallet-wide tax tool. It covers positions in the markets YieldCircle indexes, not
   NFT trades or transfers between people.
 
