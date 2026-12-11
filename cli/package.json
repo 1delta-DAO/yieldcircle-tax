@@ -1,0 +1,6 @@
+{
+  "name": "@yieldcircle-tax/cli",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@yieldcircle-tax/core": "workspace:*", "@yieldcircle-tax/service": "workspace:*" }
+}

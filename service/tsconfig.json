@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": { "rootDir": ".", "outDir": "../dist/service", "lib": ["ES2022", "WebWorker"], "types": ["@cloudflare/workers-types"] },
+  "include": ["src"],
+  "references": [{ "path": "../core" }]
+}

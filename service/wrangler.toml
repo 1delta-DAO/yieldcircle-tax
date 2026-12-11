@@ -1,0 +1,36 @@
+name = "yieldcircle-tax"
+main = "src/worker.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+COINGECKO_BASE_URL = "https://pro-api.coingecko.com/api/v3"
+SOL_INDEX_URL = "https://sol-positions.1delta.io"
+EVM_INDEX_URL = "https://positions.1delta.io"
+# YieldCircle's two origins (web, and the phone's dev server if any); set before deploying
+ALLOWED_ORIGINS = "https://yieldcircle.io"
+
+# Secrets (wrangler secret put …): COINGECKO_API_KEY, SOLANA_RPC_URL, RPC_URL_<chainId>
+
+# Fill in the ids from `wrangler kv namespace create JOBS` / `PRICES` before deploying.
+[[kv_namespaces]]
+binding = "JOBS"
+id = "REPLACE_ME"
+
+[[kv_namespaces]]
+binding = "PRICES"
+id = "REPLACE_ME"
+
+# Add a lifecycle rule deleting reports/ after 7 days; cache/ (raw transactions) never expires.
+[[r2_buckets]]
+binding = "BLOBS"
+bucket_name = "yieldcircle-tax"
+
+[[queues.producers]]
+binding = "REPORTS"
+queue = "yieldcircle-tax-reports"
+
+[[queues.consumers]]
+queue = "yieldcircle-tax-reports"
+max_batch_size = 1
+max_retries = 0

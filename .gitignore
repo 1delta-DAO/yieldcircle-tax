@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+.wrangler/
+*.jsonl
+*.csv
+.cache/
+out/
+*.tsbuildinfo
+!fixtures/**/*.csv
+.dev.vars

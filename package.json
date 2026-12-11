@@ -1,0 +1,19 @@
+{
+  "name": "yieldcircle-tax",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.16.1",
+  "scripts": {
+    "check": "bash scripts/check-public.sh && tsc -b && vitest run",
+    "test": "vitest run",
+    "report": "tsx cli/src/main.ts",
+    "record": "tsx cli/src/record.ts",
+    "dev:service": "pnpm --filter @yieldcircle-tax/service dev"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

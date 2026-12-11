@@ -1,0 +1,177 @@
+import { describe, expect, it } from 'vitest'
+import { koinlyCsv } from '../src/export/koinly.js'
+import { ledgerCsv } from '../src/export/ledger.js'
+import { positionsCsv } from '../src/export/positions.js'
+import { csvField } from '../src/export/csv.js'
+import { buildReport } from '../src/report.js'
+import type { Fetchers, IndexEvent } from '../src/types.js'
+import { WSOL } from '../src/util.js'
+import { W, ev } from './helpers.js'
+
+const H = 3600
+const ts = (iso: string) => Date.parse(iso) / 1000
+const key = (pubkey: string, signer = false) => ({ pubkey, signer, writable: true })
+
+/** A wallet that loops: open (borrow USDC → swap → deposit SOL), then close it, plus one setup tx. */
+function fakeWorld(): Fetchers {
+  const t1 = '2026-03-01T12:00:00.000Z'
+  const t2 = '2026-06-01T12:00:00.000Z'
+  const events: IndexEvent[] = [
+    ev({ txHash: 'open', blockTs: t1, logIndex: 1, kind: 'borrow', side: 'borrow', asset: 'USDC', amountRaw: '150000000', amountUsd: 150, marketUid: 'm:usdc' }),
+    ev({ txHash: 'open', blockTs: t1, logIndex: 2, kind: 'deposit', asset: WSOL, symbol: 'SOL', decimals: 9, amountRaw: '1000000000', amountUsd: 150, marketUid: 'm:sol' }),
+    ev({ txHash: 'close', blockTs: t2, logIndex: 1, kind: 'withdraw', asset: WSOL, symbol: 'SOL', decimals: 9, amountRaw: '1010000000', amountUsd: 202, marketUid: 'm:sol' }),
+    ev({ txHash: 'close', blockTs: t2, logIndex: 2, kind: 'repay', side: 'borrow', asset: 'USDC', amountRaw: '151000000', amountUsd: 151, marketUid: 'm:usdc' }),
+    ev({ txHash: 'close', blockTs: t2, logIndex: 3, kind: 'redeemed', asset: 'USDC', amountRaw: '1', amountUsd: 0, marketUid: 'm:usdc' }),
+  ]
+  const tx = (hash: string, blockTime: number, extra: { pre?: number; post?: number; tokens?: [string, string, string][] } = {}) => ({
+    blockTime,
+    transaction: { signatures: [hash], message: { accountKeys: [key(W, true), key('usdcAta')], instructions: [] } },
+    meta: {
+      err: null,
+      fee: 10000,
+      preBalances: [extra.pre ?? 1e9, 2039280],
+      postBalances: [extra.post ?? 1e9 - 10000, 2039280],
+      preTokenBalances: extra.tokens ? [{ accountIndex: 1, mint: 'USDC', owner: W, uiTokenAmount: { amount: extra.tokens[0]![1], decimals: 6 } }] : [],
+      postTokenBalances: extra.tokens ? [{ accountIndex: 1, mint: 'USDC', owner: W, uiTokenAmount: { amount: extra.tokens[0]![2], decimals: 6 } }] : [],
+      logMessages: [],
+    },
+  })
+  const raws: Record<string, unknown> = {
+    open: tx('open', ts(t1)),
+    // the close leaves 49 USDC of change in the wallet after repaying (redeemed 1 unit is index noise)
+    close: tx('close', ts(t2), { tokens: [['USDC', '0', '49000001']] }),
+    setup: {
+      ...tx('setup', ts('2026-02-01T00:00:00Z'), { post: 1e9 - 10000 - 3_000_000 }),
+      transaction: {
+        signatures: ['setup'],
+        message: { accountKeys: [key(W, true), key('usdcAta'), key('obligation')], instructions: [] },
+      },
+      meta: {
+        err: null,
+        fee: 10000,
+        preBalances: [1e9, 2039280, 0],
+        postBalances: [1e9 - 10000 - 3_000_000, 2039280, 3_000_000],
+        preTokenBalances: [],
+        postTokenBalances: [],
+        innerInstructions: [{ index: 0, instructions: [{ program: 'system', parsed: { type: 'createAccount', info: { source: W, newAccount: 'obligation', lamports: 3_000_000 } } }] }],
+        logMessages: ['Program log: Instruction: InitObligation'],
+      },
+    },
+    econ: { meta: { logMessages: ['Program log: Instruction: RepayObligationLiquidity'] } },
+  }
+  const series = (p: number, from: number) => Array.from({ length: 24 * 90 }, (_, i) => [from + i * H, p] as [number, number])
+  return {
+    events: async (_w, _f, q) => events.filter((e) => !q.since || e.blockTs > q.since).slice(0, q.limit),
+    openPositions: async () => [],
+    tx: async (_c, h) => raws[h] ?? null,
+    positionAccounts: async () => [{ venue: 'kamino', account: 'obligation' }],
+    signatures: async () => [
+      { sig: 'open', blockTime: ts(t1), ok: true },
+      { sig: 'setup', blockTime: ts('2026-02-01T00:00:00Z'), ok: true },
+      { sig: 'econ', blockTime: ts('2026-02-02T00:00:00Z'), ok: true },
+    ],
+    coinId: async (_c, a) => ({ USDC: 'usd-coin' })[a] ?? null,
+    coinSeries: async (id, cur, from) =>
+      series(({ 'usd-coin:usd': 1, solana: 150 } as Record<string, number>)[`${id}:${cur}`] ?? ({ solana: 150 } as Record<string, number>)[id] ?? 1, from),
+    topPool: async () => null,
+    poolSeries: async () => [],
+    tokenMeta: async () => null,
+  }
+}
+
+describe('buildReport', async () => {
+  const report = await buildReport([W], 2026, 'usd', fakeWorld(), { now: new Date('2026-12-11T00:00:00Z') })
+  const types = report.rows.map((r) => `${r.tx}:${r.type}`)
+
+  it('gives one row per economic effect, in order', () => {
+    expect(types).toEqual([
+      'setup:rent_paid',
+      'econ:not_covered',
+      'open:borrow',
+      'open:deposit',
+      'open:swap_out',
+      'open:swap_in',
+      'close:withdraw',
+      'close:repay',
+      'close:redeemed',
+      'close:swap_out',
+      'close:swap_in',
+    ])
+  })
+
+  it('folds the fee into the first row and keeps the setup tx’s rent', () => {
+    const setup = report.rows.find((r) => r.tx === 'setup')!
+    expect(setup).toMatchObject({ amount: '0.003', feeAmount: '0.00001', feeSymbol: 'SOL', flags: ['rent_unrefunded'] })
+    const open = report.rows.filter((r) => r.tx === 'open')
+    expect(open[0]!.feeAmount).toBe('0.00001')
+    expect(open.slice(1).every((r) => r.feeAmount === null)).toBe(true)
+  })
+
+  it('prices from CoinGecko and keeps the index value beside it', () => {
+    const dep = report.rows.find((r) => r.tx === 'open' && r.type === 'deposit')!
+    expect(dep).toMatchObject({ amount: '1', price: 150, value: 150, priceSource: 'coin', granularity: 'hourly', indexValueUsd: 150, flags: [] })
+    expect(dep.priceTime).toBe('2026-03-01T12:00:00.000Z')
+  })
+
+  it('reconstructs the loop’s swaps', () => {
+    const legs = report.rows.filter((r) => r.type.startsWith('swap')).map((r) => [r.tx, r.type, r.symbol, r.amount])
+    expect(legs).toEqual([
+      ['open', 'swap_out', 'USDC', '150'],
+      ['open', 'swap_in', 'SOL', '1'],
+      ['close', 'swap_out', 'SOL', '1.01'],
+      ['close', 'swap_in', 'USDC', '200'],
+    ])
+  })
+
+  it('keeps an unknown kind as its own row, flagged', () => {
+    expect(report.rows.find((r) => r.type === 'redeemed')!.flags).toEqual(['unmapped'])
+  })
+
+  it('lists the economic transaction the index lacks as not covered', () => {
+    expect(report.rows.find((r) => r.type === 'not_covered')).toMatchObject({ tx: 'econ', flags: ['not_covered'], venue: 'Kamino' })
+    expect(report.summary.notCovered).toBe(1)
+  })
+
+  it('summarises positions: interest only for closed ones', () => {
+    const sol = report.positions.find((p) => p.marketUid === 'm:sol')!
+    expect(sol).toMatchObject({ in: { amount: '1' }, out: { amount: '1.01' }, status: 'closed', interest: '0.01' })
+    const usdc = report.positions.find((p) => p.marketUid === 'm:usdc' && p.side === 'borrow')!
+    expect(usdc.interest).toBe('1')
+  })
+
+  it('summary counts fees and locked rent', () => {
+    expect(report.summary.rentLocked).toBe('0.003')
+    expect(report.summary.feesValue).toBeCloseTo(3 * 0.00001 * 150)
+  })
+
+  it('writes the ledger with every column and full decimals', () => {
+    const csv = ledgerCsv(report)
+    const [header, first] = csv.split('\r\n')
+    expect(header!.split(',')).toHaveLength(23)
+    expect(first).toContain(',0.003,')
+    expect(csv).toContain('0.0015') // fee value 0.00001 SOL × 150, not rounded to cents
+  })
+
+  it('writes Koinly rows: swaps paired, fees folded, rent left to the ledger', () => {
+    const lines = koinlyCsv(report).trim().split('\r\n')
+    expect(lines[0]).toBe('Date,Sent Amount,Sent Currency,Received Amount,Received Currency,Fee Amount,Fee Currency,Net Worth Amount,Net Worth Currency,Label,Description,TxHash')
+    const swap = lines.find((l) => l.includes(',swap,open'))!
+    expect(swap).toBe('2026-03-01 12:00:00 UTC,150,USDC,1,SOL,,,150,USD,,swap,open')
+    const borrow = lines.find((l) => l.includes(',loan,'))!
+    expect(borrow.startsWith('2026-03-01 12:00:00 UTC,,,150,USDC,0.00001,SOL,')).toBe(true)
+    // the setup tx gives no Koinly line but its fee does
+    expect(lines.find((l) => l.endsWith(',setup'))).toContain(',cost,')
+  })
+
+  it('writes positions.csv', () => {
+    expect(positionsCsv(report).split('\r\n')[0]).toContain('in_amount,in_value,out_amount')
+  })
+})
+
+describe('csv', () => {
+  it('quotes what needs quoting', () => {
+    expect(csvField('a,b')).toBe('"a,b"')
+    expect(csvField('say "hi"')).toBe('"say ""hi"""')
+    expect(csvField(null)).toBe('')
+  })
+})

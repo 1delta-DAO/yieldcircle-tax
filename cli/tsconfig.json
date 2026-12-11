@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": { "rootDir": ".", "outDir": "../dist/cli", "lib": ["ES2022", "DOM"], "types": ["node"] },
+  "include": ["src"],
+  "references": [{ "path": "../core" }, { "path": "../service" }]
+}
