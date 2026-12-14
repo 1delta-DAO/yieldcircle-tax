@@ -24,11 +24,18 @@ export function protocolKeyOf(lenderKey: string): string {
   return lenderKey
 }
 
+/** As far back as `since` reaches: the index itself limits it to its window. */
+export const PRIOR_SINCE = '2015-01-01T00:00:00.000Z'
+
 export const eventKey = (e: Pick<IndexEvent, 'chain' | 'txHash' | 'logIndex' | 'seq'>) =>
   `${e.chain}|${e.txHash}|${e.logIndex}|${e.seq}`
 
 export interface YearEvents {
   events: IndexEvent[]
+  /** what the index has from before the year: the opening balance of positions carried into it */
+  prior: IndexEvent[]
+  /** false when a page was capped, so the oldest of `prior` may be missing: then `prior` is not to be used */
+  priorComplete: boolean
   truncated: Truncation[]
 }
 
@@ -48,15 +55,26 @@ export async function yearEvents(
 ): Promise<YearEvents> {
   const { cap } = INDEX[family]
   const { fromIso, toIso } = yearBounds(year)
-  // `since` is exclusive: one millisecond before the year starts
-  const since = new Date(Date.parse(fromIso) - 1).toISOString()
+  // everything the index has before the year too (it serves what its window allows): positions
+  // carried into the year need their opening balance. `since` is exclusive.
+  const since = PRIOR_SINCE
   const seen = new Map<string, IndexEvent>()
+  const before = new Map<string, IndexEvent>()
   const truncated: Truncation[] = []
+  let priorComplete = true
   const add = (page: IndexEvent[]) => {
-    for (const e of page) if (e.blockTs >= fromIso && e.blockTs < toIso) seen.set(eventKey(e), e)
+    for (const e of page)
+      if (e.blockTs >= fromIso && e.blockTs < toIso) seen.set(eventKey(e), e)
+      else if (e.blockTs < fromIso) before.set(eventKey(e), e)
   }
   /** a page whose oldest row is already before the year cannot be hiding any of the year's rows */
-  const complete = (page: IndexEvent[]) => page.length < cap || page.some((e) => e.blockTs < fromIso)
+  const yearComplete = (page: IndexEvent[]) => page.length < cap || page.some((e) => e.blockTs < fromIso)
+  /** a page that holds the year but is capped may still be missing older rows before it */
+  const complete = (page: IndexEvent[]) => {
+    const ok = yearComplete(page)
+    if (ok && page.length >= cap) priorComplete = false
+    return ok
+  }
   const ask = (q: Omit<EventsQuery, 'limit'>) =>
     f.events(wallet, family, { limit: cap, ...(family === 'solana' ? { since } : {}), ...q })
 
@@ -74,8 +92,10 @@ export async function yearEvents(
         for (const protocol of protocols) {
           const sub = await ask({ kinds: [kind], protocols: [protocol] })
           add(sub)
-          if (!complete(sub))
+          if (!complete(sub)) {
+            priorComplete = false
             truncated.push({ wallet, kind, protocol, reason: `history may be incomplete for ${kind} on ${protocol}` })
+          }
         }
       }
     } else {
@@ -83,7 +103,8 @@ export async function yearEvents(
       for (const chain of chains) {
         const page = await ask({ chain })
         add(page)
-        if (!complete(page))
+        if (!complete(page)) priorComplete = false
+        if (!yearComplete(page))
           truncated.push({ wallet, chain, reason: `history may be incomplete on chain ${chainIdOf(chain)}` })
       }
     }
@@ -99,7 +120,8 @@ export async function yearEvents(
     })
 
   const events = [...seen.values()].sort(compareEvents)
-  return { events, truncated }
+  const prior = [...before.values()].sort(compareEvents)
+  return { events, prior, priorComplete, truncated }
 }
 
 export function compareEvents(a: IndexEvent, b: IndexEvent) {

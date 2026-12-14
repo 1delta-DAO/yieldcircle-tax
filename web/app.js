@@ -48,16 +48,36 @@ let breakdownBy = 'venue'
 
 // ---------- running a report ----------
 
-$('form').addEventListener('submit', async (e) => {
-  e.preventDefault()
-  const wallets = $('wallets').value.split(/[\s,]+/).map((w) => w.trim()).filter(Boolean)
+/** A tax jurisdiction fixes the currency its estimate is computed in. */
+const JUR = { de: { cur: 'EUR', name: 'Germany' }, us: { cur: 'USD', name: 'United States' } }
+const jurOf = (cur) => Object.keys(JUR).find((j) => JUR[j].cur === cur) ?? ''
+/** Reports built or opened in this session, by wallets, year and currency: switching back costs nothing. */
+const built = new Map()
+const builtKey = (wallets, year, cur) => `${[...wallets].sort().join(',')}|${year}|${cur}`
+
+function syncForm() {
+  const j = $('jurisdiction').value
+  if (j) $('currency').value = JUR[j].cur
+  $('currency').disabled = !!j
+  $('currencyHint').textContent = j ? 'follows jurisdiction' : ''
+}
+$('jurisdiction').onchange = syncForm
+syncForm()
+
+/** Builds a report, or opens the one this session already has for the same wallets, year and currency. */
+async function start(wallets, year, currency) {
   $('formError').hidden = true
+  const known = built.get(builtKey(wallets, year, currency))
+  if (known) {
+    location.hash = known
+    return follow(known)
+  }
   $('go').disabled = true
   try {
     const r = await fetch(`${API}/report`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ wallets, year: Number($('year').value), currency: $('currency').value }),
+      body: JSON.stringify({ wallets, year, currency }),
     })
     const body = await r.json()
     if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`)
@@ -68,6 +88,12 @@ $('form').addEventListener('submit', async (e) => {
     $('formError').hidden = false
     $('go').disabled = false
   }
+}
+
+$('form').addEventListener('submit', (e) => {
+  e.preventDefault()
+  const wallets = $('wallets').value.split(/[\s,]+/).map((w) => w.trim()).filter(Boolean)
+  start(wallets, Number($('year').value), $('currency').value)
 })
 
 async function follow(id) {
@@ -100,6 +126,13 @@ function showFailed(msg) {
 async function loadReport(id) {
   report = await (await fetch(`${API}/report/${id}/report.json`)).json()
   report.id = id
+  built.set(builtKey(report.wallets, report.year, report.currency), id)
+  // the form shows what this report is
+  $('wallets').value = report.wallets.join('\n')
+  $('year').value = String(report.year)
+  $('jurisdiction').value = jurOf(report.currency)
+  $('currency').value = report.currency
+  syncForm()
   $('progress').hidden = true
   $('go').disabled = false
   $('result').hidden = false
@@ -144,7 +177,7 @@ function draw() {
   const cur = r.currency
   const off = r.chainReads === false
   document.querySelectorAll('.cur').forEach((el) => (el.textContent = cur))
-  $('resultTitle').textContent = `Tax year ${r.year} · ${cur}`
+  $('resultTitle').textContent = `Tax year ${r.year} · ${JUR[jurOf(cur)]?.name ?? 'records only'} · ${cur}`
   $('resultWallets').textContent = r.wallets.join(' · ')
   $('downloads').innerHTML = ['yieldcircle-ledger', 'koinly', 'positions']
     .map((n) => `<a href="${API}/report/${r.id}/${n}.csv" download><span aria-hidden="true">↓</span>${n}.csv</a>`).join('')
@@ -182,7 +215,7 @@ function draw() {
 
   drawMonths()
   drawBreakdown()
-  setJurisdiction(cur === 'USD' ? 'us' : 'de')
+  setJurisdiction(jurOf(cur))
 
   const missing = (r.coverage || []).flatMap((c) => c.missing.filter((m) => m.class !== 'setup'))
   $('notCoveredCard').hidden = missing.length === 0
@@ -192,7 +225,7 @@ function draw() {
 
   $('positions').innerHTML = r.positions.map((p) => `<tr>
       <td>${esc(p.venue)}</td><td>${esc(p.market)}</td><td>${esc(p.side)}</td><td>${esc(p.symbol)}</td>
-      <td class="num">${num(p.in.amount)}<span class="sub">${money(p.in.value, cur)}</span></td>
+      <td class="num">${num(p.in.amount)}<span class="sub">${money(p.in.value, cur)}</span>${p.opening ? `<span class="sub">+ ${num(p.opening.amount)} held 1 Jan</span>` : ''}</td>
       <td class="num">${num(p.out.amount)}<span class="sub">${money(p.out.value, cur)}</span></td>
       <td class="num">${p.interest === null ? dash : `${num(p.interest)} <span class="muted">${esc(p.symbol)}</span>`}</td>
       <td>${esc(p.status)}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">No positions in this year.</td></tr>'
@@ -380,22 +413,34 @@ const TAX = {
   de: { cur: 'EUR', income: 'Other taxable income (zvE)', hint: 'Zu versteuerndes Einkommen from everything else, in EUR (after Werbungskosten, Sonderausgaben, allowances). § 22 Nr. 3: staking, other lending and similar income, which counts against the same € 256 Freigrenze.' },
   us: { cur: 'USD', income: 'Other taxable income', hint: 'Federal taxable income from everything else, in USD, after the standard or itemized deduction. Federal only: no state tax.' },
 }
-let jurisdiction = 'de'
+let jurisdiction = ''
 const pct = (v) => (v === null || v === undefined ? dash : `${(v * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })} %`)
 const KIND = { income: 'income', interest_paid: 'interest paid', disposal: 'disposal', review: 'review' }
 
+/** Shows the estimate for the jurisdiction the open report is priced for; '' when it is priced for neither. */
 function setJurisdiction(j) {
   jurisdiction = j
-  for (const b of $('taxTabs').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.j === j))
+  for (const b of document.querySelectorAll('.jur button')) b.setAttribute('aria-pressed', String(b.dataset.j === j))
+  $('taxForm').hidden = !j
+  $('taxIncomeHint').hidden = !j
+  if (!j) {
+    $('owed').hidden = $('consult').hidden = true
+    $('taxOut').innerHTML = `<div class="warn"><span>This report is in ${esc(report.currency)}: records only. Pick a tax jurisdiction above for an estimate; the report is then built in that country's currency.</span></div>`
+    return
+  }
   for (const el of $('taxForm').querySelectorAll('[data-for]')) el.hidden = el.dataset.for !== j
   $('taxIncomeLabel').textContent = `${TAX[j].income}, ${TAX[j].cur}`
   $('taxIncomeHint').textContent = TAX[j].hint
   estimate()
 }
-$('taxTabs').onclick = (e) => {
-  const b = e.target.closest('button')
-  if (b) setJurisdiction(b.dataset.j)
-}
+/** The switcher: the same wallets and year under another country's rules, which means in its currency. */
+for (const seg of document.querySelectorAll('.jur'))
+  seg.onclick = (e) => {
+    const j = e.target.closest('button')?.dataset.j
+    if (!j || !report || j === jurisdiction) return
+    if (report.currency === JUR[j].cur) return setJurisdiction(j)
+    start(report.wallets, report.year, JUR[j].cur)
+  }
 $('taxForm').addEventListener('submit', (e) => {
   e.preventDefault()
   estimate()
@@ -404,12 +449,7 @@ $('taxForm').addEventListener('submit', (e) => {
 async function estimate() {
   const out = $('taxOut')
   if (!report) return
-  const t = TAX[jurisdiction]
-  if (report.currency !== t.cur) {
-    out.innerHTML = `<div class="warn">A ${jurisdiction === 'de' ? 'German' : 'US'} estimate needs the report in ${t.cur}: build it again with currency ${t.cur}.</div>`
-    $('owed').hidden = $('consult').hidden = true
-    return
-  }
+  if (!jurisdiction) return
   const q = new URLSearchParams({ jurisdiction, income: $('taxIncome').value || '0' })
   if (jurisdiction === 'de') {
     q.set('joint', $('taxJoint').value)

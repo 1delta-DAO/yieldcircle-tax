@@ -40,7 +40,8 @@ the case. A rule without a legal basis written here does not go in.
 | Reward claimed (`claim` row) | income at its value when received | yes |
 | Borrow position closed in the year | interest paid = repaid − borrowed | listed, not deducted |
 | Liquidation, swap away | a disposal: proceeds listed, gain needs the cost basis | listed |
-| Supply position closed, opened in an earlier year or with capped history | interest unknown: the deposits are not all in the report | listed for review |
+| Supply position carried in from an earlier year, closed in the year | the index's history before the year gives its balance on 1 January; interest = withdrawn − deposited − that balance, over the position's whole life | yes |
+| Supply position whose deposits are older than the history the index holds, or with capped history | interest unknown: the deposits are not all on record | listed for review |
 | Interest larger than the principal (deposit or loan) | a data error, not a rate: an event booked with a wrong amount | listed for review |
 | Open positions | accrued interest not yet received | not in the estimate |
 | Deposit, withdrawal of principal, borrow, repayment of principal | not taxable | – |

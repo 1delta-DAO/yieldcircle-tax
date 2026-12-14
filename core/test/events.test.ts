@@ -35,7 +35,8 @@ describe('yearEvents', () => {
     expect(r.events).toHaveLength(10)
     expect(r.truncated).toEqual([])
     expect(idx.calls).toHaveLength(1)
-    expect(idx.calls[0]!.since).toBe('2025-12-31T23:59:59.999Z')
+    // as far back as the index serves: positions carried into the year need their history
+    expect(idx.calls[0]!.since).toBe('2015-01-01T00:00:00.000Z')
   })
 
   it('splits a capped page by kind, and dedupes', async () => {
@@ -68,13 +69,15 @@ describe('yearEvents', () => {
     ])
   })
 
-  it('keeps only the year', async () => {
+  it('keeps the year apart from what came before it', async () => {
     const all = [
       ...many(3, { kind: 'deposit', lenderKey: 'KAMINO_a' }, Date.UTC(2025, 11, 31, 23, 59)),
       ...many(2, { kind: 'deposit', lenderKey: 'KAMINO_a' }, Date.UTC(2027, 0, 1)),
     ]
     const r = await yearEvents(W, 'evm', 2026, fakeIndex(all.map((e) => ({ ...e, chain: 'eip155:1' }))), NOW)
     expect(r.events.map((e) => e.blockTs)).toEqual(['2026-01-01T00:00:00.000Z', '2026-01-01T00:01:00.000Z'])
+    expect(r.prior.map((e) => e.blockTs)).toEqual(['2025-12-31T23:59:00.000Z'])
+    expect(r.priorComplete).toBe(true)
   })
 
   it('splits EVM by chain, and an EVM page that reaches back before the year is complete', async () => {
@@ -90,5 +93,18 @@ describe('yearEvents', () => {
   it('says when the year reaches past the Solana index window', async () => {
     const r = await yearEvents(W, 'solana', 2025, fakeIndex([]), NOW)
     expect(r.truncated[0]!.reason).toMatch(/last 365 days/)
+  })
+
+  it('does not offer a history before the year that a capped page may have cut', async () => {
+    // the year fits, but the page is full: older rows past it are not served
+    const all = [...many(10, { kind: 'deposit', lenderKey: 'KAMINO_a' }, Date.UTC(2025, 5, 1)), ...many(495, { kind: 'withdraw', lenderKey: 'KAMINO_a' })]
+    const r = await yearEvents(W, 'evm', 2026, fakeIndex(all.map((e) => ({ ...e, chain: 'eip155:1' as const }))), NOW)
+    expect(r.events).toHaveLength(495)
+    expect(r.priorComplete).toBe(true) // 505 rows, under the EVM cap of 1000
+    const capped = [...many(600, { kind: 'deposit', lenderKey: 'KAMINO_a' }, Date.UTC(2025, 0, 2)), ...many(450, { kind: 'withdraw', lenderKey: 'KAMINO_a' })]
+    const r2 = await yearEvents(W, 'evm', 2026, fakeIndex(capped.map((e) => ({ ...e, chain: 'eip155:1' as const }))), NOW)
+    expect(r2.events).toHaveLength(450)
+    expect(r2.truncated).toEqual([])
+    expect(r2.priorComplete).toBe(false)
   })
 })

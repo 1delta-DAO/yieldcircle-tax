@@ -36,7 +36,13 @@
             <select id="year"><option>2026</option><option>2025</option></select>
           </div>
           <div>
-            <label for="currency">Currency</label>
+            <label for="jurisdiction">Tax jurisdiction</label>
+            <select id="jurisdiction">
+              <option value="de" selected>Germany</option><option value="us">United States</option><option value="">Other: records only</option>
+            </select>
+          </div>
+          <div>
+            <label for="currency">Currency <span class="hint" id="currencyHint"></span></label>
             <select id="currency">
               <option>USD</option><option selected>EUR</option><option>GBP</option><option>CHF</option>
               <option>CAD</option><option>AUD</option><option>JPY</option><option>SGD</option>
@@ -62,7 +68,15 @@
           <h2 id="resultTitle">Report</h2>
           <p class="hint mono" id="resultWallets"></p>
         </div>
-        <div class="downloads" id="downloads"></div>
+        <div class="head-tools">
+          <div class="jur-pick"><span class="lbl">Tax jurisdiction</span>
+            <div class="seg jur" role="tablist">
+              <button type="button" data-j="de" aria-pressed="false">Germany</button>
+              <button type="button" data-j="us" aria-pressed="false">United States</button>
+            </div>
+          </div>
+          <div class="downloads" id="downloads"></div>
+        </div>
       </div>
 
       <div id="warnings"></div>
@@ -109,7 +123,7 @@
             <h3>Tax estimate</h3>
             <p class="hint">What the year's lending income adds to your income tax. An estimate, not a return and not tax advice.</p>
           </div>
-          <div class="seg" id="taxTabs" role="tablist">
+          <div class="seg jur" id="taxTabs" role="tablist">
             <button type="button" data-j="de" aria-pressed="true">Germany</button>
             <button type="button" data-j="us" aria-pressed="false">United States</button>
           </div>

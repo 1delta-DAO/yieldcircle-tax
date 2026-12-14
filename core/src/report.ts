@@ -109,6 +109,7 @@ export async function buildReport(
   const coverage: CoverageResult[] = []
   const truncated: Truncation[] = []
   const allEvents: { wallet: string; e: IndexEvent }[] = []
+  const priorEvents: { wallet: string; e: IndexEvent }[] = []
   const open = new Map<string, OpenPosition[] | null>()
   const metaCache = new Map<string, Promise<{ symbol: string; decimals: number } | null>>()
   const tokenMeta = (chain: Chain, asset: string) => {
@@ -123,6 +124,9 @@ export async function buildReport(
     const ye = await yearEvents(wallet, family, year, f, opts.now)
     truncated.push(...ye.truncated)
     for (const e of ye.events) allEvents.push({ wallet, e })
+    if (ye.priorComplete) for (const e of ye.prior) priorEvents.push({ wallet, e })
+    else if (ye.prior.length)
+      truncated.push({ wallet, reason: `history before ${year} could not all be read: positions carried into ${year} are not given an opening balance` })
     open.set(wallet, await f.openPositions(wallet, family).catch(() => null))
     progress(`events ${wi + 1}/${wallets.length}`, 1, 1)
 
@@ -209,7 +213,7 @@ export async function buildReport(
       wallet: '',
       reason: 'Index-only report: chain reads are off, so network fees, Jito tips, rent, loop swaps and the coverage check are not included.',
     })
-  const positions = summarizePositions(allEvents, rows, open)
+  const positions = summarizePositions(allEvents, rows, open, priorEvents)
   // interest from incomplete history is wrong, not approximate: drop it where the index was capped
   for (const p of positions) {
     const protocol = protocolKeyOf(p.lenderKey)
@@ -446,62 +450,123 @@ const IN_KINDS = new Set(['deposit', 'borrow'])
 const OUT_KINDS = new Set(['withdraw', 'repay', 'liquidated', 'redeemed'])
 
 /**
- * Per position (wallet, market, position account, side): what went in and out, in tokens and
- * in currency at the time. Interest is out − in (supply: earned; borrow: paid), and only for a
- * position the index no longer holds, that started the year with an inflow and was never liquidated.
+ * Per position (wallet, market, position account, side): what went in and out in the year, in
+ * tokens and in currency at the time. Interest is out − in (supply: earned; borrow: paid), and only
+ * for a position the index no longer holds, that started with an inflow and was never liquidated.
+ * A position emptied and filled again gives one entry per round.
+ *
+ * `prior` is the index's history from before the year. A round still running when the year began
+ * carries its balance in as `opening`, and its interest is out − in − opening over its whole life,
+ * counted in the year it closes. Rounds that ended before the year are left out.
  */
 export function summarizePositions(
   events: { wallet: string; e: IndexEvent }[],
   rows: Row[],
   open: Map<string, OpenPosition[] | null>,
+  prior: { wallet: string; e: IndexEvent }[] = [],
 ): PositionSummary[] {
   const valueOf = new Map<string, number | null>()
   for (const r of rows) valueOf.set(`${r.chain}|${r.tx}|${r.logIndex}|${r.seq}|${r.wallet}`, r.value)
-  const groups = groupBy(events, ({ wallet, e }) => `${wallet}|${e.chain}|${e.marketUid}|${e.posId}|${e.side}`)
+  const inYear = new Set(events.map(({ e }) => e))
+  const keyOf = ({ wallet, e }: { wallet: string; e: IndexEvent }) => `${wallet}|${e.chain}|${e.marketUid}|${e.posId}|${e.side}`
+  const active = new Set(events.map(keyOf))
+  // only the history of positions that have events in the year; both lists are in time order, prior first
+  const all = [...prior.filter((x) => active.has(keyOf(x))), ...events]
+  const groups = groupBy(all, keyOf)
   const out: PositionSummary[] = []
   for (const g of groups.values()) {
     const { wallet, e: e0 } = g[0]!
-    let inRaw = 0n
-    let outRaw = 0n
-    let inV: number | null = 0
-    let outV: number | null = 0
-    let liquidated = false
+    type Round = {
+      evs: IndexEvent[]
+      inRaw: bigint
+      outRaw: bigint
+      /** what the round held when the year began */
+      openRaw: bigint
+      inV: number | null
+      outV: number | null
+      liquidated: boolean
+      /** an event before the year the index booked with no amount: the opening balance is not known */
+      priorHole: boolean
+    }
+    const fresh = (): Round => ({ evs: [], inRaw: 0n, outRaw: 0n, openRaw: 0n, inV: 0, outV: 0, liquidated: false, priorHole: false })
+    const rounds: Round[] = [fresh()]
+    // totals over the whole round, the year's and the years before
+    const life = new Map<Round, { inRaw: bigint; outRaw: bigint }>([[rounds[0]!, { inRaw: 0n, outRaw: 0n }]])
     for (const { e } of g) {
+      let r = rounds[rounds.length - 1]!
+      let l = life.get(r)!
+      const now = inYear.has(e)
+      if (IN_KINDS.has(e.kind)) {
+        // everything that went in has come out again: this inflow opens a new round
+        if (l.inRaw > 0n && l.outRaw >= l.inRaw) {
+          rounds.push((r = fresh()))
+          life.set(r, (l = { inRaw: 0n, outRaw: 0n }))
+        }
+        l.inRaw += BigInt(e.amountRaw)
+      } else if (OUT_KINDS.has(e.kind)) {
+        l.outRaw += BigInt(e.amountRaw)
+        if (e.kind === 'liquidated') r.liquidated = true
+      }
+      r.evs.push(e)
+      if (!now) {
+        if (lacksAmount(e)) r.priorHole = true
+        continue
+      }
       const v = valueOf.get(`${e.chain}|${e.txHash}|${e.logIndex}|${e.seq}|${wallet}`) ?? null
       if (IN_KINDS.has(e.kind)) {
-        inRaw += BigInt(e.amountRaw)
-        inV = inV === null || v === null ? null : inV + v
+        r.inRaw += BigInt(e.amountRaw)
+        r.inV = r.inV === null || v === null ? null : r.inV + v
       } else if (OUT_KINDS.has(e.kind)) {
-        outRaw += BigInt(e.amountRaw)
-        outV = outV === null || v === null ? null : outV + v
-        if (e.kind === 'liquidated') liquidated = true
+        r.outRaw += BigInt(e.amountRaw)
+        r.outV = r.outV === null || v === null ? null : r.outV + v
       }
     }
+    for (const r of rounds) {
+      const l = life.get(r)!
+      r.openRaw = l.inRaw - r.inRaw - (l.outRaw - r.outRaw)
+    }
+    // a round with no event in the year ended before it: not this year's
+    const kept = rounds.filter((r) => r.evs.some((e) => inYear.has(e)))
     const held = open.get(wallet)
-    const status: PositionSummary['status'] = !held
-      ? 'unknown'
-      : held.some((p) => p.marketUid === e0.marketUid && p.posId === e0.posId && p.side === e0.side)
-        ? 'open'
-        : 'closed'
     const dec = e0.decimals >= 0 ? e0.decimals : 0
-    const startsWithInflow = IN_KINDS.has(g[0]!.e.kind)
-    out.push({
-      wallet,
-      chain: e0.chain,
-      venue: venueOf(e0),
-      market: marketOf(e0),
-      marketUid: e0.marketUid,
-      lenderKey: e0.lenderKey,
-      position: e0.posId,
-      side: e0.side,
-      asset: e0.asset,
-      symbol: e0.symbol,
-      in: { amount: formatUnits(inRaw, dec), value: inV },
-      out: { amount: formatUnits(outRaw, dec), value: outV },
-      status,
-      interest: status === 'closed' && startsWithInflow && !liquidated ? formatUnits(outRaw - inRaw, dec) : null,
-      events: g.length,
-    })
+    for (const [i, r] of kept.entries()) {
+      const l = life.get(r)!
+      const last = r === rounds[rounds.length - 1]
+      let status: PositionSummary['status'] = !last
+        ? 'closed'
+        : !held
+          ? 'unknown'
+          : held.some((p) => p.marketUid === e0.marketUid && p.posId === e0.posId && p.side === e0.side)
+            ? 'open'
+            : 'closed'
+      // the index does not hold it, yet less came out than went in: the records disagree
+      if (status === 'closed' && l.outRaw < l.inRaw && !r.liquidated) status = 'unknown'
+      const startsWithInflow = IN_KINDS.has(r.evs[0]!.kind)
+      const year = r.evs.filter((e) => inYear.has(e))
+      const carried = r.evs[0] !== year[0]
+      out.push({
+        wallet,
+        chain: e0.chain,
+        venue: venueOf(e0),
+        market: marketOf(e0),
+        marketUid: e0.marketUid,
+        lenderKey: e0.lenderKey,
+        position: e0.posId,
+        side: e0.side,
+        asset: e0.asset,
+        symbol: e0.symbol,
+        in: { amount: formatUnits(r.inRaw, dec), value: r.inV },
+        out: { amount: formatUnits(r.outRaw, dec), value: r.outV },
+        ...(carried && r.openRaw >= 0n ? { opening: { amount: formatUnits(r.openRaw, dec), since: r.evs[0]!.blockTs } } : {}),
+        status,
+        interest:
+          status === 'closed' && startsWithInflow && !r.liquidated && !r.priorHole ? formatUnits(l.outRaw - l.inRaw, dec) : null,
+        events: year.length,
+        from: year[0]!.blockTs,
+        to: year[year.length - 1]!.blockTs,
+        ...(kept.length > 1 ? { round: i + 1, rounds: kept.length } : {}),
+      })
+    }
   }
   return out.sort((a, b) => (a.wallet + a.venue + a.market + a.side < b.wallet + b.venue + b.market + b.side ? -1 : 1))
 }

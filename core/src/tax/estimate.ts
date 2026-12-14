@@ -166,11 +166,13 @@ export function taxEstimateError(report: Pick<Report, 'year' | 'currency'>, j: s
 }
 
 /** Identifies a position across items and rulings. */
-export const positionRef = (p: Pick<PositionSummary, 'wallet' | 'chain' | 'marketUid' | 'position' | 'side' | 'asset'>) =>
-  [p.wallet, p.chain, p.marketUid, p.position, p.side, p.asset].join('|')
+export const positionRef = (p: Pick<PositionSummary, 'wallet' | 'chain' | 'marketUid' | 'position' | 'side' | 'asset' | 'round'>) =>
+  [p.wallet, p.chain, p.marketUid, p.position, p.side, p.asset, p.round ?? 1].join('|')
 
 export const rowsOf = (p: PositionSummary, rows: Row[]) =>
-  rows.filter((r) => r.wallet === p.wallet && r.position === p.position && r.asset === p.asset)
+  rows.filter(
+    (r) => r.wallet === p.wallet && r.position === p.position && r.asset === p.asset && (!p.from || r.time >= p.from) && (!p.to || r.time <= p.to),
+  )
 
 /** The date of a position's last outflow in the year: when the interest was received. */
 function lastOut(own: Row[]): string | null {
@@ -186,17 +188,18 @@ const MAX_PLAUSIBLE_APR = 1
 function implausible(p: PositionSummary, own: Row[], year: number): string | null {
   const inType = p.side === 'borrow' ? 'borrow' : 'deposit'
   if (own.some((r) => r.flags.includes('amount_missing'))) return 'the index has no amount for one of its events, and the transaction could not settle it'
-  const principal = Number(p.in.amount)
+  // a position carried into the year: its opening balance is principal too, and its round began before
+  const principal = Number(p.in.amount) + Number(p.opening?.amount ?? 0)
   const interest = Math.abs(Number(p.interest))
   if (!(principal > 0)) return 'no principal'
   // from the first inflow (or 1 January, when none is in the rows) to the last event
   const t = (types: string[]) => own.filter((r) => types.includes(r.type)).map((r) => Date.parse(r.time)).filter(Number.isFinite)
   const ins = t([inType])
   const all = t([inType, 'withdraw', 'repay'])
-  const start = ins.length ? Math.min(...ins) : Date.UTC(year, 0, 1)
+  const start = p.opening ? Date.parse(p.opening.since) : ins.length ? Math.min(...ins) : Date.UTC(year, 0, 1)
   const days = all.length ? Math.max(1, (Math.max(...all) - start) / 86400000) : 365
   const apr = (interest / principal) * (365 / days)
-  return apr > MAX_PLAUSIBLE_APR ? `${Math.round(apr * 100)} % a year on ${p.in.amount} ${p.symbol}` : null
+  return apr > MAX_PLAUSIBLE_APR ? `${Math.round(apr * 100)} % a year on ${principal} ${p.symbol}` : null
 }
 
 /** Values a position's interest at the average price of its outflows in the year. */
@@ -225,8 +228,11 @@ export function taxItems(report: Report, j: Jurisdiction): TaxItem[] {
           counted: false,
           amount: p.interest,
           value: v,
-          treatment: `${isSupply ? 'Interest earned' : 'Interest paid'} looks wrong (${bad}): an event is likely booked with a wrong amount; check it in the ledger. Not counted`,
-          rules: R('implausible'),
+          // carried in from before the year: the likelier cause is deposits older than the history the index holds
+          treatment: p.opening
+            ? `${isSupply ? 'Interest earned' : 'Interest paid'} looks wrong (${bad}): the position goes back to ${p.opening.since.slice(0, 10)} or earlier, and deposits from before the history the index holds are likely missing. Not counted`
+            : `${isSupply ? 'Interest earned' : 'Interest paid'} looks wrong (${bad}): an event is likely booked with a wrong amount; check it in the ledger. Not counted`,
+          rules: p.opening ? R('history_incomplete', 'implausible') : R('implausible'),
         })
       } else if (isSupply) {
         items.push({
@@ -320,9 +326,14 @@ export function positionRulings(report: Report, j: Jurisdiction, items: TaxItem[
     const supply = p.side !== 'borrow'
     const [inWord, outWord] = supply ? ['Deposited', 'Withdrawn'] : ['Borrowed', 'Repaid']
     const facts = [
+      ...(p.opening
+        ? [`Held on 1 January ${report.year}: ${tok(p.opening.amount, p.symbol)}, ${supply ? 'deposited' : 'borrowed'} from ${p.opening.since.slice(0, 10)}`]
+        : []),
       `${inWord} in ${report.year}: ${tok(p.in.amount, p.symbol)} (${cash(p.in.value, cur)} at the time)`,
       `${outWord} in ${report.year}: ${tok(p.out.amount, p.symbol)} (${cash(p.out.value, cur)} at the time)`,
     ]
+    const minus = p.opening ? ` − ${tok(p.opening.amount, p.symbol)} held on 1 January` : ''
+    if (p.round) facts.unshift(`Emptied and filled again in ${report.year}: this is round ${p.round} of ${p.rounds}, ${p.from?.slice(0, 10)} to ${p.to?.slice(0, 10)}`)
     const liquidated = rowsOf(p, report.rows).some((r) => r.type === 'liquidation')
     let outcome: Outcome
     let summary: string
@@ -332,7 +343,7 @@ export function positionRulings(report: Report, j: Jurisdiction, items: TaxItem[
       if (item.kind === 'income') {
         outcome = 'income'
         facts.push(
-          `Interest earned: ${tok(p.out.amount, p.symbol)} − ${tok(p.in.amount, p.symbol)} = ${tok(item.amount, p.symbol)}`,
+          `Interest earned: ${tok(p.out.amount, p.symbol)} − ${tok(p.in.amount, p.symbol)}${minus} = ${tok(item.amount, p.symbol)}`,
           item.value === null
             ? 'Value: no price for the withdrawals, so no value'
             : `Value: ${tok(item.amount, p.symbol)} at the average price of the withdrawals = ${cash(item.value, cur)}`,
@@ -341,13 +352,13 @@ export function positionRulings(report: Report, j: Jurisdiction, items: TaxItem[
       } else if (item.kind === 'interest_paid') {
         outcome = 'cost'
         facts.push(
-          `Interest paid: ${tok(p.out.amount, p.symbol)} − ${tok(p.in.amount, p.symbol)} = ${tok(item.amount, p.symbol)}`,
+          `Interest paid: ${tok(p.out.amount, p.symbol)} − ${tok(p.in.amount, p.symbol)}${minus} = ${tok(item.amount, p.symbol)}`,
           `Value: at the average price of the repayments = ${cash(item.value, cur)}`,
         )
         summary = `${cash(item.value, cur)} of interest paid: a cost, listed and not deducted`
       } else {
         outcome = 'review'
-        summary = item.rules[0] === ruleId(j, 'implausible') ? 'The amounts do not add up: not counted, needs a check' : 'Interest not known: its deposits are not all in this report'
+        summary = item.rules[0] === ruleId(j, 'implausible') ? 'The amounts do not add up: not counted, needs a check' : 'Interest not known: its deposits are not all on record'
       }
     } else if (liquidated) {
       outcome = 'review'
@@ -361,7 +372,7 @@ export function positionRulings(report: Report, j: Jurisdiction, items: TaxItem[
     } else if (p.status !== 'closed') {
       outcome = 'review'
       rules = R('status_unknown')
-      summary = 'Not known whether it is closed: interest not computed'
+      summary = 'Not known whether it is closed: nothing counted'
     } else if (p.interest !== null && Number(p.interest) === 0) {
       outcome = 'none'
       rules = R('no_yield', 'principal', 'price_move')
@@ -379,7 +390,7 @@ export function positionRulings(report: Report, j: Jurisdiction, items: TaxItem[
       wallet: p.wallet,
       chain: p.chain,
       venue: p.venue,
-      market: p.market,
+      market: p.round ? `${p.market} (round ${p.round} of ${p.rounds})` : p.market,
       side: p.side,
       symbol: p.symbol,
       status: p.status,

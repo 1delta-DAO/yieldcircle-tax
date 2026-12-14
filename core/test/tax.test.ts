@@ -257,3 +257,27 @@ describe('rules mapped to positions', () => {
     expect(html).toContain('For the consultant')
   })
 })
+
+describe('positions carried into the year', () => {
+  it('blames missing history, not a wrong amount, when a carried position does not add up', () => {
+    // mainnet noULnLNz…, USDC Prime: 6.18 USDC on record from Dec 2025, 77,366 withdrawn on 2 Jan
+    const r = report({
+      positions: [pos({ side: 'share', in: { amount: '0', value: 0 }, out: { amount: '77366', value: 66000 }, interest: '77359.8', opening: { amount: '6.18', since: '2025-12-19T19:38:02.000Z' } })],
+      rows: [row({ type: 'withdraw', amount: '77366', time: '2026-01-02T20:01:02.000Z' })],
+    })
+    const [i] = taxItems(r, 'de')
+    expect(i).toMatchObject({ kind: 'review', counted: false, rules: ['de.history_incomplete', 'de.implausible'] })
+    expect(i!.treatment).toMatch(/goes back to 2025-12-19/)
+  })
+
+  it('counts a carried position\'s interest, with its opening balance in the numbers', () => {
+    const r = report({
+      positions: [pos({ side: 'share', symbol: 'PYUSD', in: { amount: '46221.041191', value: 39420 }, out: { amount: '52269.700528', value: 44270 }, interest: '48.659337', opening: { amount: '6000', since: '2025-12-18T22:11:14.000Z' } })],
+      rows: [row({ type: 'deposit', amount: '46221.041191', time: '2026-01-02T20:10:22.000Z' }), row({ amount: '52269.700528', time: '2026-02-05T17:00:01.000Z' })],
+    })
+    const [p] = positionRulings(r, 'de')
+    expect(p).toMatchObject({ outcome: 'income', counted: true })
+    expect(p!.facts[0]).toBe('Held on 1 January 2026: 6,000 PYUSD, deposited from 2025-12-18')
+    expect(p!.facts.join(' ')).toMatch(/− 6,000 PYUSD held on 1 January = 48\.659337 PYUSD/)
+  })
+})

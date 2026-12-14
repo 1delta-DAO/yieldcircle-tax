@@ -146,6 +146,14 @@ export interface PositionSummary {
   /** out − in for a supply position closed in the year (earned), in − out … for a borrow (paid) */
   interest: string | null
   events: number
+  /** a position carried into the year: what it held on 1 January, and when the round began */
+  opening?: { amount: string; since: string }
+  /** time of its first and last event in the year */
+  from?: string
+  to?: string
+  /** set when the position was emptied and filled again in the year: this entry is round `round` of `rounds` */
+  round?: number
+  rounds?: number
 }
 
 export interface CoverageResult {

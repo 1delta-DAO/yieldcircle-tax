@@ -1,3 +1,4 @@
+import { summarizePositions } from '../src/report.js'
 import { describe, expect, it } from 'vitest'
 import { koinlyCsv } from '../src/export/koinly.js'
 import { ledgerCsv } from '../src/export/ledger.js'
@@ -209,5 +210,81 @@ describe('interest with incomplete history', () => {
     const report = await buildReport([W], 2026, 'usd', f, { now: new Date('2026-12-11T00:00:00Z'), chainReads: false })
     expect(report.truncated.some((t) => t.protocol === 'KAMINO')).toBe(true)
     expect(report.positions.every((p) => p.interest === null)).toBe(true)
+  })
+})
+
+describe('summarizePositions: rounds', () => {
+  const at = (d: string) => `2026-12-${d}T12:00:00.000Z`
+  // mainnet noULnLNz…, Dec 2026: a vault deposit withdrawn in full, then a new deposit the index did not list yet
+  const evs = [
+    ev({ kind: 'deposit', side: 'share', posId: '', amountRaw: '28027746232', blockTs: at('07'), txHash: 'a' }),
+    ev({ kind: 'withdraw', side: 'share', posId: '', amountRaw: '28041829069', blockTs: at('10'), txHash: 'b' }),
+    ev({ kind: 'deposit', side: 'share', posId: '', amountRaw: '28052074570', blockTs: at('11'), txHash: 'c' }),
+  ].map((e) => ({ wallet: W, e }))
+
+  it('closes a round when everything came out, and starts another on the next deposit', () => {
+    const got = summarizePositions(evs, [], new Map([[W, []]]))
+    expect(got.map((p) => [p.round, p.status, p.interest, p.in.amount, p.out.amount])).toEqual([
+      [1, 'closed', '14.082837', '28027.746232', '28041.829069'],
+      // not held by the index, yet nothing came out: not called closed, no negative "interest"
+      [2, 'unknown', null, '28052.07457', '0'],
+    ])
+  })
+
+  it('keeps one entry while the position is never emptied', () => {
+    const one = summarizePositions(
+      [ev({ amountRaw: '100' }), ev({ kind: 'withdraw', amountRaw: '40', txHash: 'b' }), ev({ amountRaw: '10', txHash: 'c' }), ev({ kind: 'withdraw', amountRaw: '75', txHash: 'd' })].map((e) => ({ wallet: W, e })),
+      [],
+      new Map([[W, []]]),
+    )
+    expect(one.map((p) => [p.round, p.status, p.interest])).toEqual([[undefined, 'closed', '0.000005']])
+  })
+})
+
+describe('summarizePositions: positions carried into the year', () => {
+  const t = (d: string) => `${d}T12:00:00.000Z`
+  const share = { side: 'share', posId: '', decimals: 6, asset: 'PYUSD', symbol: 'PYUSD' }
+  // mainnet EPWi5J…, Kamino Sentora PYUSD: 6,000 deposited in December 2025, the rest in 2026
+  const prior = [ev({ ...share, kind: 'deposit', amountRaw: '6000000000', blockTs: t('2025-12-18'), txHash: 'p' })].map((e) => ({ wallet: W, e }))
+  const year = [
+    ev({ ...share, kind: 'deposit', amountRaw: '46036425407', blockTs: t('2026-01-02'), txHash: 'a' }),
+    ev({ ...share, kind: 'deposit', amountRaw: '184615784', blockTs: t('2026-01-21'), txHash: 'b' }),
+    ev({ ...share, kind: 'withdraw', amountRaw: '14892999743', blockTs: t('2026-02-04'), txHash: 'c' }),
+    ev({ ...share, kind: 'withdraw', amountRaw: '37376700785', blockTs: t('2026-02-05'), txHash: 'd' }),
+  ].map((e) => ({ wallet: W, e }))
+
+  it('opens the year with the balance it held, and takes interest over the whole round', () => {
+    const [p] = summarizePositions(year, [], new Map([[W, []]]), prior)
+    expect(p).toMatchObject({
+      in: { amount: '46221.041191' },
+      out: { amount: '52269.700528' },
+      opening: { amount: '6000', since: t('2025-12-18') },
+      status: 'closed',
+      interest: '48.659337',
+      events: 4,
+    })
+  })
+
+  it('without the history before the year, the same round has no opening balance', () => {
+    const [p] = summarizePositions(year, [], new Map([[W, []]]))
+    expect(p!.opening).toBeUndefined()
+    expect(p!.interest).toBe('6048.659337')
+  })
+
+  it('leaves out rounds that ended before the year, and positions with no event in it', () => {
+    const before = [
+      ev({ ...share, kind: 'deposit', amountRaw: '100', blockTs: t('2025-03-01'), txHash: 'x' }),
+      ev({ ...share, kind: 'withdraw', amountRaw: '101', blockTs: t('2025-04-01'), txHash: 'y' }),
+      ev({ ...share, marketUid: 'other', kind: 'deposit', amountRaw: '5', blockTs: t('2025-05-01'), txHash: 'z' }),
+    ].map((e) => ({ wallet: W, e }))
+    const got = summarizePositions(year, [], new Map([[W, []]]), [...before, ...prior])
+    expect(got).toHaveLength(1)
+    expect(got[0]!.round).toBeUndefined()
+    expect(got[0]!.opening!.amount).toBe('6000')
+  })
+
+  it('counts nothing when an event before the year has no amount', () => {
+    const hole = [ev({ ...share, kind: 'deposit', amountRaw: '0', blockTs: t('2025-12-18'), txHash: 'p' })].map((e) => ({ wallet: W, e }))
+    expect(summarizePositions(year, [], new Map([[W, []]]), hole)[0]!.interest).toBeNull()
   })
 })

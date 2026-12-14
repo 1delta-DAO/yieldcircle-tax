@@ -71,7 +71,7 @@ textarea::placeholder { color: var(--tx40); }
 input[type="number"] { font-family: var(--mono); }
 select { appearance: none; padding-right: 32px; cursor: pointer; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23e8e8e8' stroke-opacity='.5' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; }
 select option { background: var(--b200); }
-.row { display: grid; grid-template-columns: 160px 160px auto; gap: 12px; align-items: end; margin-top: 16px; }
+.row { display: grid; grid-template-columns: 130px 200px 220px auto; gap: 12px; align-items: end; margin-top: 16px; }
 @media (max-width: 640px) { .row { grid-template-columns: 1fr 1fr; } .row button { grid-column: 1 / -1; width: 100%; } }
 
 button { cursor: pointer; background: none; border: 0; padding: 0; }
@@ -242,3 +242,9 @@ footer a { color: var(--tx70); }
 .consult .hint { margin: 2px 0 0; max-width: 70ch; }
 .btn-pri { display: inline-flex; align-items: center; min-height: 40px; padding: 0 20px; border-radius: 999px; background: var(--primary); color: var(--primary-ink); font-size: 13px; font-weight: 600; white-space: nowrap; transition: filter .12s; }
 .btn-pri:hover { filter: brightness(1.06); text-decoration: none; }
+
+/* ---- the jurisdiction switcher in a report's header */
+.head-tools { display: flex; gap: 16px; align-items: end; flex-wrap: wrap; justify-content: flex-end; }
+.jur-pick { display: flex; align-items: center; gap: 10px; }
+select:disabled { opacity: .55; cursor: default; }
+select:disabled:hover { border-color: var(--line2); }
