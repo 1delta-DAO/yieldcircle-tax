@@ -14,6 +14,8 @@ export interface Env extends FetcherEnv {
   BLOBS: R2Bucket
   REPORTS: Queue<Job>
   ALLOWED_ORIGINS?: string
+  /** reports one IP may start per hour; default 5 */
+  REPORTS_PER_HOUR?: string
 }
 
 const RESULT_TTL = 7 * 86400
@@ -82,7 +84,7 @@ function deps(env: Env): ApiDeps {
       return list
     },
     allowedOrigins: (env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
-    perIpPerHour: 5,
+    perIpPerHour: Number(env.REPORTS_PER_HOUR) || 5,
     years: [2025, 2026],
     maxWallets: 10,
   }
