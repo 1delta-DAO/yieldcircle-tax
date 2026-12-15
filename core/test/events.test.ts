@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { protocolKeyOf, yearEvents } from '../src/events.js'
+import { fillMeta, protocolKeyOf, yearEvents } from '../src/events.js'
 import type { EventsQuery, Family, IndexEvent } from '../src/types.js'
 import { W, ev } from './helpers.js'
 
@@ -28,6 +28,18 @@ const many = (n: number, p: Partial<IndexEvent>, start = Date.UTC(2026, 0, 2)) =
   )
 
 const NOW = new Date('2026-12-11T00:00:00Z')
+
+describe('fillMeta', () => {
+  it('gives an event booked without a market the market, symbol and decimals of its position', () => {
+    const borrow = ev({ kind: 'borrow', side: 'borrow', posId: 'loan1', lenderKey: 'LOOPSCALE_a_b', marketUid: 'LOOPSCALE_a_b:solana:USDC', marketName: 'Loan USDC' })
+    const repay = ev({ kind: 'repay', side: 'borrow', posId: 'loan1', lenderKey: 'LOOPSCALE', lenderName: 'Loopscale', marketUid: '', marketName: '', symbol: '', decimals: -1, txHash: 'tx2' })
+    const other = ev({ kind: 'repay', side: 'borrow', posId: 'loan2', lenderKey: 'LOOPSCALE', marketUid: '', symbol: '', decimals: -1, txHash: 'tx3' })
+    fillMeta([repay, other, borrow])
+    expect(repay).toMatchObject({ marketUid: borrow.marketUid, marketName: 'Loan USDC', lenderKey: 'LOOPSCALE_a_b', symbol: 'USDC', decimals: 6 })
+    // no event of its own position: the token is still known
+    expect(other).toMatchObject({ marketUid: '', symbol: 'USDC', decimals: 6 })
+  })
+})
 
 describe('yearEvents', () => {
   it('takes one page when it is under the cap', async () => {

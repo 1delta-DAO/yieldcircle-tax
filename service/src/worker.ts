@@ -5,6 +5,7 @@
  */
 import { fetchJson, type Cache } from './http.js'
 import { chainReadsFrom, makeFetchers, type Env as FetcherEnv } from './fetchers.js'
+import { indexExamples } from './indexApi.js'
 import { handle, runJob, type ApiDeps, type BlobStore, type Job, type JobStore } from './api.js'
 
 export interface Env extends FetcherEnv {
@@ -61,6 +62,13 @@ function deps(env: Env): ApiDeps {
       })
       await env.PRICES.put('cg:vs', JSON.stringify(list), { expirationTtl: 86400 })
       return new Set(list)
+    },
+    examples: async () => {
+      const hit = await env.PRICES.get('examples:v1')
+      if (hit) return JSON.parse(hit)
+      const list = await indexExamples({ sol: env.SOL_INDEX_URL || 'https://sol-positions.1delta.io', evm: env.EVM_INDEX_URL || 'https://positions.1delta.io' })
+      if (list.length) await env.PRICES.put('examples:v1', JSON.stringify(list), { expirationTtl: 600 })
+      return list
     },
     allowedOrigins: (env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
     perIpPerHour: 5,

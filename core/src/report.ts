@@ -31,6 +31,14 @@ export const KIND_TO_ROW: Record<string, RowType> = {
   claim: 'claim',
 }
 
+/**
+ * The row type of an index event. The index books a liquidation as two events: the collateral
+ * seized (`liquidation`) and, on the borrow side, the debt it cleared (`liquidation_repay`). Only
+ * the first is a disposal; the second is what it was sold for.
+ */
+export const rowTypeOf = (e: Pick<IndexEvent, 'kind' | 'side'>): RowType | undefined =>
+  e.kind === 'liquidated' && e.side === 'borrow' ? 'liquidation_repay' : KIND_TO_ROW[e.kind]
+
 const VENUES: Record<string, string> = {
   KAMINO: 'Kamino',
   PROJECT_0: 'Project 0',
@@ -169,14 +177,16 @@ export async function buildReport(
     for (const s of setupTx) txs.push({ chain: 'solana', hash: s.sig, events: [], time: s.blockTs })
     let done = 0
     const txErrors: string[] = []
+    // with chain reads off, still read the few transactions whose amount the index lacks
+    const read = (t: (typeof txs)[number]) => chain || t.events.some(lacksAmount)
+    const toRead = txs.filter(read).length
     const details = await mapLimit(txs, conc, async (t) => {
-      // with chain reads off, still read the few transactions whose amount the index lacks
-      if (!chain && !t.events.some(lacksAmount)) return null
+      if (!read(t)) return null
       const raw = await f.tx(t.chain, t.hash).catch((e) => {
         txErrors.push(`${t.hash}: ${e instanceof Error ? e.message : e}`)
         return null
       })
-      progress(`transactions ${wi + 1}/${wallets.length}`, ++done, txs.length)
+      progress(`transactions ${wi + 1}/${wallets.length}`, ++done, toRead)
       if (!raw) return null
       return t.chain === 'solana' ? solanaTxDetail(raw, wallet, t.hash) : evmTxDetail(raw, wallet, t.chain)
     })
@@ -289,7 +299,7 @@ export async function txRows(
   // an amount the index lacks is read from the transaction, before anything is built on it
   const fill = d ? fillAmounts(d, events) : { filled: new Set<IndexEvent>(), open: new Set(events.filter(lacksAmount)) }
   for (const e of events) {
-    const type = KIND_TO_ROW[e.kind]
+    const type = rowTypeOf(e)
     const known = e.decimals >= 0
     out.push({
       ...blank(wallet, chain, hash, e.blockTs),
@@ -541,7 +551,12 @@ export function summarizePositions(
     for (const [i, r] of kept.entries()) {
       const l = life.get(r)!
       const last = r === rounds[rounds.length - 1]
-      const heldNow = held?.some((p) => p.marketUid === e0.marketUid && p.posId === e0.posId && p.side === e0.side)
+      // the same account, side and asset under another market id is the same holding: a Loopscale
+      // loan keeps its account when its collateral is exchanged, but its market is named after the collateral
+      const tail = (uid: string) => uid.slice(uid.lastIndexOf(':') + 1)
+      const heldNow = held?.some(
+        (p) => p.posId === e0.posId && p.side === e0.side && (p.marketUid === e0.marketUid || (!!e0.posId && tail(p.marketUid) === tail(e0.marketUid))),
+      )
       let status: PositionSummary['status'] = !last
         ? 'closed'
         : later

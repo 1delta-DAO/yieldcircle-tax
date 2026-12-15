@@ -150,6 +150,23 @@ describe('tax items', () => {
   })
 })
 
+describe('liquidations', () => {
+  const seized = row({ type: 'liquidation', tx: 'liq', symbol: 'dSOL', asset: 'dSOL', amount: '100', value: 1035 })
+  const cleared = row({ type: 'liquidation_repay', tx: 'liq', amount: '1100', value: 1000 })
+  it('lists the collateral once, sold for the debt it cleared', () => {
+    const items = taxItems(report({ positions: [], rows: [seized, cleared] }), 'de')
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ kind: 'disposal', counted: false, symbol: 'dSOL', amount: '100', value: 1000 })
+    expect(items[0]!.treatment).toContain('1,100 USDC')
+    expect(items[0]!.treatment).toContain('about 35.00 EUR (3.4 %) went to the liquidator')
+    expect(estimateTax(report({ positions: [], rows: [seized, cleared] }), { jurisdiction: 'de', otherIncome: 0 }).totals.disposals).toBe(1000)
+  })
+  it('keeps the market value when the debt leg is missing or unpriced', () => {
+    expect(taxItems(report({ positions: [], rows: [seized] }), 'de')[0]!.value).toBe(1035)
+    expect(taxItems(report({ positions: [], rows: [seized, { ...cleared, value: null }] }), 'de')[0]!.value).toBe(1035)
+  })
+})
+
 describe('estimateTax', () => {
   it('adds the marginal German tax on top of the other income', () => {
     const e = estimateTax(report(), { jurisdiction: 'de', otherIncome: 50000 })

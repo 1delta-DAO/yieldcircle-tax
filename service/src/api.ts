@@ -10,6 +10,7 @@
  *        tax estimate for the lending income
  *        individual de: joint=1, church=0|8|9, other22=…   individual us: status=single|mfj
  *        corporation: income may be negative; de: hebesatz=200…1000   fund: no income
+ *   GET  /examples                wallets with a position earning right now, for the page's bubbles
  *   GET  /report/:id/tax-report.html?…  the same estimate as a printable report for a tax consultant
  */
 import {
@@ -70,6 +71,8 @@ export interface ApiDeps {
   perIpPerHour: number
   years: number[]
   maxWallets: number
+  /** wallets to try the page with; absent = no /examples */
+  examples?(): Promise<unknown[]>
 }
 
 export const FILES = { 'yieldcircle-ledger': ledgerCsv, koinly: koinlyCsv, positions: positionsCsv }
@@ -115,8 +118,14 @@ export function taxResponse(report: Report, q: URLSearchParams, html: boolean, h
 export async function handle(req: Request, deps: ApiDeps): Promise<Response | null> {
   const h = cors(req, deps)
   const url = new URL(req.url)
-  if (!url.pathname.startsWith('/report')) return null
+  if (!url.pathname.startsWith('/report') && url.pathname !== '/examples') return null
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: h })
+  if (url.pathname === '/examples') {
+    if (req.method !== 'GET' || !deps.examples) return json({ error: 'not found' }, 404, h)
+    // decoration: an index that is down means no bubbles, not an error page
+    const examples = await deps.examples().catch(() => [])
+    return json({ examples }, 200, { 'cache-control': 'public, max-age=300', ...h })
+  }
   const parts = url.pathname.split('/').filter(Boolean)
 
   if (req.method === 'POST' && url.pathname === '/report') {

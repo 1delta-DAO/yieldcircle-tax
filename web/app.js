@@ -1,4 +1,4 @@
-// The test console: POST /report, poll /report/:id, then draw report.json.
+// The page: POST /report, poll /report/:id, then draw report.json.
 // The API is ?api=https://…, else <meta name="api"> (set when the page is deployed on its own,
 // e.g. to Pages), else this page's own origin (the Worker serves the page itself).
 const API = (new URLSearchParams(location.search).get('api') || document.querySelector('meta[name="api"]')?.content || '').replace(/\/$/, '')
@@ -35,13 +35,167 @@ const short = (s, n = 6) => (s && s.length > 2 * n + 1 ? `${s.slice(0, n)}…${s
 const dash = '<span class="muted">–</span>'
 const fmt = (v, d = 2) => Number(v).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d })
 const money = (v, cur) => (v === null || v === undefined || v === '' ? dash : `${fmt(v)} ${esc(cur)}`)
-const compact = (v) =>
-  Math.abs(v) >= 1e6 ? `${fmt(v / 1e6, 1)}M` : Math.abs(v) >= 1e4 ? `${fmt(v / 1e3, 0)}k` : Math.abs(v) >= 1e3 ? `${fmt(v / 1e3, 1)}k` : fmt(v, 0)
+const bigMoney = (v, cur) => (v === null || v === undefined || v === '' ? dash : `${big(v)} ${esc(cur)}`)
+/** Thousand, million, billion, trillion, quadrillion. */
+const SCALES = [[1, ''], [1e3, 'k'], [1e6, 'M'], [1e9, 'B'], [1e12, 'T'], [1e15, 'Q']]
+/**
+ * `v` over the largest scale it reaches, at `digits(scaled)` decimals; a value that rounds up to
+ * 1,000 moves to the next scale (`1.0M`, not `1,000k`). Past the quadrillions: an exponent.
+ */
+function scaled(v, digits, from = 0) {
+  const a = Math.abs(v)
+  if (a >= 999.5e15) return Number(v).toExponential(Math.max(1, digits(1, SCALES.length - 1)))
+  let i = Math.max(from, SCALES.findLastIndex(([n]) => a >= n))
+  for (;;) {
+    const [n, s] = SCALES[i]
+    const d = digits(a / n, i)
+    if (i < SCALES.length - 1 && Number((a / n).toFixed(d)) >= 1000) i++
+    else return `${fmt(v / n, d)}${s}`
+  }
+}
+/** A chart label: `4.0B` rather than `4,000.0M`, `13.6B`, `12k`, `1.5k`; whole below a thousand. */
+const compact = (v) => scaled(v, (x, i) => (i === 0 || x >= 100 || (i === 1 && x >= 10) ? 0 : 1))
+/**
+ * A headline amount: in full below a million (`512,345.67`), above it two decimals and a scale
+ * (`13.62B`), the full figure on hover.
+ */
+const big = (v) => {
+  if (Math.abs(v) < 999_999.995) return fmt(v)
+  return `<span title="${esc(fmt(v))}">${scaled(v, () => 2, 2)}</span>`
+}
 const num = (s) => {
   if (s === null || s === undefined || s === '') return dash
   const n = Number(s)
   return Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: Math.abs(n) < 1 ? 8 : 4 }) : esc(s)
 }
+
+// ---------- decoration: the tape under the header, the orbit beside the form ----------
+
+$('tape').innerHTML = Array(2).fill(
+  ['Deposits', 'Withdrawals', 'Borrows', 'Repayments', 'Liquidations', 'Priced by CoinGecko', 'Solana', 'EVM', 'Germany', 'United States', 'Person', 'Company', 'Fund', 'Koinly CSV']
+    .map((t, i) => `<span>${t}</span><b style="--c:var(--s${(i % 4) + 1})">✦</b>`).join(''),
+).join('')
+
+/** The year as a ring of twelve months, the four flows circling it. */
+function drawOrbit() {
+  const at = (r, deg) => [200 + r * Math.cos(((deg - 90) * Math.PI) / 180), 200 + r * Math.sin(((deg - 90) * Math.PI) / 180)]
+  let months = ''
+  ;[...'JFMAMJJASOND'].forEach((m, i) => {
+    const [x1, y1] = at(150, i * 30), [x2, y2] = at(160, i * 30), [tx, ty] = at(178, i * 30)
+    months += `<line class="o-tick" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/><text class="o-month" x="${tx}" y="${ty + 4}" text-anchor="middle">${m}</text>`
+  })
+  $('orbit').innerHTML = `<svg viewBox="0 0 400 400">
+    <defs><linearGradient id="og" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0b8fb5"/><stop offset="1" stop-color="#7ce9f5"/></linearGradient></defs>
+    <circle class="o-ring" cx="200" cy="200" r="150"/><circle class="o-track" cx="200" cy="200" r="118"/><circle class="o-track" cx="200" cy="200" r="86"/>
+    <g class="o-spin slow"><circle class="o-arc" cx="200" cy="200" r="150"/></g>${months}
+    <g class="o-spin a"><circle cx="200" cy="82" r="10" fill="var(--s1)"/></g>
+    <g class="o-spin b"><circle cx="200" cy="114" r="7" fill="var(--s2)"/></g>
+    <g class="o-spin c"><circle cx="318" cy="200" r="6" fill="var(--s3)"/></g>
+    <g class="o-spin d"><circle cx="200" cy="286" r="8" fill="var(--s4)"/></g>
+    <text class="o-cur" x="200" y="160" text-anchor="middle">${esc($('currency').value)}</text>
+    <text class="o-year" x="200" y="216" text-anchor="middle">${esc($('year').value)}</text>
+    <text class="o-cap" x="200" y="242" text-anchor="middle">LENDING YEAR</text></svg>`
+}
+$('form').addEventListener('change', () => setTimeout(drawOrbit))
+
+// ---------- connect a wallet: reads its address, signs nothing ----------
+
+/** EVM wallets announce themselves (EIP-6963); Solana wallets inject a provider. */
+const evmWallets = new Map()
+window.addEventListener('eip6963:announceProvider', (e) => evmWallets.set(e.detail.info.uuid, { name: e.detail.info.name, icon: e.detail.info.icon, provider: e.detail.provider }))
+window.dispatchEvent(new Event('eip6963:requestProvider'))
+
+function foundWallets() {
+  const list = [...evmWallets.values()].map((w) => ({ name: w.name, icon: w.icon, chain: 'EVM', connect: () => w.provider.request({ method: 'eth_requestAccounts' }) }))
+  if (!list.length && window.ethereum) list.push({ name: 'Browser wallet', chain: 'EVM', connect: () => window.ethereum.request({ method: 'eth_requestAccounts' }) })
+  const sol = [['Phantom', window.phantom?.solana], ['Solflare', window.solflare], ['Backpack', window.backpack]]
+  if (!sol.some(([, p]) => p) && window.solana) sol.push(['Solana wallet', window.solana])
+  const seen = new Set()
+  for (const [name, p] of sol) {
+    if (!p?.connect || seen.has(p)) continue
+    seen.add(p)
+    list.push({ name, chain: 'Solana', connect: async () => [String((await p.connect())?.publicKey ?? p.publicKey)] })
+  }
+  return list
+}
+
+function addWallets(addresses) {
+  const have = $('wallets').value.split(/[\s,]+/).filter(Boolean)
+  const lower = new Set(have.map((a) => a.toLowerCase()))
+  for (const a of addresses) if (a && !lower.has(a.toLowerCase())) have.push(a), lower.add(a.toLowerCase())
+  $('wallets').value = have.join('\n')
+  $('wallets').rows = Math.max(2, Math.min(have.length, 6))
+}
+
+function note(text, bad = false) {
+  $('connectNote').textContent = text
+  $('connectNote').classList.toggle('bad', bad)
+  $('connectNote').hidden = !text
+}
+
+function closeWalletMenu() {
+  $('walletMenu').hidden = true
+  $('connect').setAttribute('aria-expanded', 'false')
+}
+
+$('connect').onclick = () => {
+  if (!$('walletMenu').hidden) return closeWalletMenu()
+  const list = foundWallets()
+  $('walletMenu').innerHTML = list.length
+    ? list.map((w, i) => `<button type="button" data-w="${i}">${w.icon?.startsWith('data:image/') ? `<img src="${esc(w.icon)}" alt="" />` : '<i></i>'}<span>${esc(w.name)}</span><small>${w.chain}</small></button>`).join('') +
+      '<p>Reads the address only. Nothing is signed and no transaction is sent.</p>'
+    : '<p>No wallet found in this browser. Paste an address instead.</p>'
+  $('walletMenu').hidden = false
+  $('connect').setAttribute('aria-expanded', 'true')
+  $('walletMenu').onclick = async (e) => {
+    const b = e.target.closest('button[data-w]')
+    if (!b) return
+    const w = list[Number(b.dataset.w)]
+    closeWalletMenu()
+    try {
+      const got = (await w.connect()).filter(Boolean)
+      if (!got.length) throw new Error('the wallet gave no address')
+      addWallets(got)
+      note(`${w.name}: added ${got.length === 1 ? got[0] : `${got.length} addresses`}.`)
+    } catch (err) {
+      note(`${w.name}: ${err?.code === 4001 ? 'request declined' : err?.message || 'could not connect'}.`, true)
+    }
+  }
+}
+document.addEventListener('click', (e) => { if (!e.target.closest('.connect')) closeWalletMenu() })
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeWalletMenu() })
+
+// ---------- example bubbles: wallets with a position earning right now ----------
+
+const usd = (v) => `$${compact(v)}`
+
+async function drawExamples() {
+  const r = await fetch(`${API}/examples`).catch(() => null)
+  const list = r?.ok ? (await r.json()).examples : []
+  if (!list?.length) return
+  const lo = Math.log(Math.min(...list.map((x) => x.perDayUsd))), hi = Math.log(Math.max(...list.map((x) => x.perDayUsd)))
+  $('bubbles').innerHTML = list.map((x, i) => {
+    const size = Math.round(112 + 64 * (hi > lo ? (Math.log(x.perDayUsd) - lo) / (hi - lo) : 0.5))
+    const pair = x.supplied.join(' + ') + (x.borrowed.length ? ` ⇄ ${x.borrowed.join(' + ')}` : '')
+    return `<button type="button" class="bubble" data-w="${esc(x.wallet)}" title="${esc(x.wallet)}"
+      style="--c:var(--s${(i % 4) + 1});--size:${size}px;--dur:${5 + (i % 5)}s;--delay:-${(i * 1.3) % 6}s;--lift:${(i % 3) * 14}px">
+      ${x.logo ? `<img src="${esc(x.logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : ''}
+      <b>${esc(pair)}</b><span>${esc(x.venue)}</span>
+      <em>+${usd(x.perDayUsd)}/day</em>${x.aprPct === null ? '' : `<small>${fmt(x.aprPct, 1)}% APR</small>`}
+      <i>${esc(short(x.wallet))}</i></button>`
+  }).join('')
+  $('examples').hidden = false
+}
+$('bubbles').onclick = (e) => {
+  const b = e.target.closest('.bubble')
+  if (!b) return
+  $('wallets').value = b.dataset.w
+  $('wallets').rows = 2
+  note('')
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+  $('form').requestSubmit()
+}
+drawExamples()
 
 let report = null
 let filter = 'all'
@@ -60,10 +214,11 @@ function syncForm() {
   const j = $('jurisdiction').value
   if (j) $('currency').value = JUR[j].cur
   $('currency').disabled = !!j
-  $('currencyHint').textContent = j ? 'follows jurisdiction' : ''
+  $('currencyHint').textContent = j ? 'auto' : ''
 }
 $('jurisdiction').onchange = syncForm
 syncForm()
+drawOrbit()
 
 /** Builds a report, or opens the one this session already has for the same wallets, year and currency. */
 async function start(wallets, year, currency) {
@@ -97,17 +252,23 @@ $('form').addEventListener('submit', (e) => {
   start(wallets, Number($('year').value), $('currency').value)
 })
 
+/** Each report followed gets a number: a reset, or a newer report, ends the older one's polling. */
+let run = 0
+
 async function follow(id) {
+  const my = ++run
   $('result').hidden = true
   $('failed').hidden = true
   $('progress').hidden = false
   $('go').disabled = true
   for (;;) {
     const r = await fetch(`${API}/report/${id}`).catch(() => null)
+    if (my !== run) return
     if (!r || !r.ok) return showFailed(r && r.status === 404 ? 'This report is not here (reports are kept for 7 days).' : 'Could not reach the API.')
     const s = await r.json()
+    if (my !== run) return
     if (s.wallets && !$('wallets').value) $('wallets').value = s.wallets.join('\n')
-    if (s.status === 'done') return loadReport(id)
+    if (s.status === 'done') return loadReport(id, my)
     if (s.status === 'failed') return showFailed(`The report failed: ${s.error}`)
     const p = s.progress
     $('stage').textContent = p ? p.stage.replace(/ \d+\/\d+$/, '').replace(/^\w/, (c) => c.toUpperCase()) : 'Queued'
@@ -119,13 +280,15 @@ async function follow(id) {
 
 function showFailed(msg) {
   $('progress').hidden = true
-  $('failed').textContent = msg
+  $('failedMsg').textContent = msg
   $('failed').hidden = false
   $('go').disabled = false
 }
 
-async function loadReport(id) {
-  report = await (await fetch(`${API}/report/${id}/report.json`)).json()
+async function loadReport(id, my) {
+  const loaded = await (await fetch(`${API}/report/${id}/report.json`)).json()
+  if (my !== run) return
+  report = loaded
   report.id = id
   built.set(builtKey(report.wallets, report.year, report.currency), id)
   // the form shows what this report is
@@ -139,6 +302,26 @@ async function loadReport(id) {
   $('result').hidden = false
   draw()
 }
+
+/** Back to the page as it first loads: no report, an empty form, no #id in the address. */
+function reset() {
+  run++
+  report = null
+  for (const id of ['progress', 'result', 'failed', 'formError']) $(id).hidden = true
+  closeWalletMenu()
+  $('form').reset()
+  $('wallets').rows = 2
+  note('')
+  syncForm()
+  drawOrbit()
+  $('go').disabled = false
+  history.replaceState(null, '', location.pathname + location.search)
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+  $('wallets').focus({ preventScroll: true })
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-reset]')) reset()
+})
 
 function txLink(chain, tx) {
   const base = report.explorers?.[chain]
@@ -197,16 +380,17 @@ function draw() {
   $('hero').innerHTML = FLOWS.map(({ type, label, c }) => {
     const f = all.flows[type] || { value: 0, n: 0 }
     return `<div class="h" style="--c:${c}"><div class="k"><span class="sw"></span>${label}</div>
-      <div class="v">${fmt(f.value)}<small>${esc(cur)}</small></div>
+      <div class="v">${big(f.value)}<small>${esc(cur)}</small></div>
       <div class="s">${f.n} ${f.n === 1 ? 'event' : 'events'}</div></div>`
   }).join('')
   const liq = all.flows.liquidation
+  const liqDebt = all.flows.liquidation_repay
   const priced = s.prices.coin + s.prices.onchain + s.prices.derived
   const pricedOf = priced + s.prices.none
   const stats = [
     `<b>${s.rows.toLocaleString()}</b> rows in <b>${s.transactions.toLocaleString()}</b> transactions`,
     `<b>${pricedOf ? Math.round((100 * priced) / pricedOf) : 100}%</b> priced (${s.prices.coin} CoinGecko${s.prices.onchain ? `, ${s.prices.onchain} onchain` : ''}${s.prices.derived ? `, ${s.prices.derived} derived` : ''})`,
-    liq ? `<b>${liq.n}</b> liquidations, <b>${money(liq.value, cur)}</b>` : null,
+    liq ? `<b>${liq.n}</b> ${liq.n === 1 ? 'liquidation' : 'liquidations'}: <b>${money(liq.value, cur)}</b> of collateral seized${liqDebt ? ` for <b>${money(liqDebt.value, cur)}</b> of debt` : ''}` : null,
     off ? 'fees, rent and coverage: <b>not read</b> (index-only)' : `fees <b>${money(s.feesValue, cur)}</b>`,
     off ? null : `rent locked <b>${num(s.rentLocked)} SOL</b>`,
     off ? null : `not covered <b>${s.notCovered}</b>`,
@@ -523,30 +707,30 @@ function drawTax(e) {
 
   // the header: what is owed, before anything else
   $('owed').hidden = false
-  $('owed').innerHTML = `<div><div class="k">${ent === 'fund' ? 'Tax at fund level' : 'Estimated tax owed'} · ${country}${who} ${e.year}</div><div class="v">${fmt(e.tax)}<small>${esc(cur)}</small></div></div>
+  $('owed').innerHTML = `<div><div class="k">${ent === 'fund' ? 'Tax at fund level' : 'Estimated tax owed'} · ${country}${who} ${e.year}</div><div class="v">${big(e.tax)}<small>${esc(cur)}</small></div></div>
     <div class="why">${esc(e.steps.slice(0, 2).map((s) => s.text).join(' '))}<span class="more">See why, position by position ↓</span></div>`
 
-  const incomeTile = { k: 'Lending income', v: money(e.totals.income, cur), s: ((n) => `${n} ${n === 1 ? 'item' : 'items'} counted`)(e.items.filter((i) => i.kind === 'income' && i.counted).length) }
+  const incomeTile = { k: 'Lending income', v: bigMoney(e.totals.income, cur), s: ((n) => `${n} ${n === 1 ? 'item' : 'items'} counted`)(e.items.filter((i) => i.kind === 'income' && i.counted).length) }
   const tiles =
     ent === 'individual'
       ? [
           incomeTile,
-          { k: 'Taxable', v: money(e.taxableIncome, cur), s: free ? 'below the € 256 Freigrenze' : 'added to your other income' },
-          { k: 'Estimated tax owed', v: money(e.tax, cur), s: `effective ${pct(e.effectiveRate)} on the income`, main: true },
+          { k: 'Taxable', v: bigMoney(e.taxableIncome, cur), s: free ? 'below the € 256 Freigrenze' : 'added to your other income' },
+          { k: 'Estimated tax owed', v: bigMoney(e.tax, cur), s: `effective ${pct(e.effectiveRate)} on the income`, main: true },
           { k: 'Marginal rate', v: pct(e.marginalRate), s: free ? 'once over the Freigrenze' : 'on the next unit of income' },
         ]
       : ent === 'corporation'
         ? [
             incomeTile,
-            { k: 'Taxable profit', v: money(e.taxableIncome, cur), s: e.totals.deducted ? `after ${money(e.totals.deducted, cur)} interest paid` : 'nothing to deduct' },
-            { k: 'Estimated tax owed', v: money(e.tax, cur), s: `effective ${pct(e.effectiveRate)} · marginal ${pct(e.marginalRate)}`, main: true },
-            { k: 'Result after tax', v: money(e.result.afterTax, cur), s: 'income − interest paid − tax' },
+            { k: 'Taxable profit', v: bigMoney(e.taxableIncome, cur), s: e.totals.deducted ? `after ${money(e.totals.deducted, cur)} interest paid` : 'nothing to deduct' },
+            { k: 'Estimated tax owed', v: bigMoney(e.tax, cur), s: `effective ${pct(e.effectiveRate)} · marginal ${pct(e.marginalRate)}`, main: true },
+            { k: 'Result after tax', v: bigMoney(e.result.afterTax, cur), s: 'income − interest paid − tax' },
           ]
         : [
             incomeTile,
-            { k: 'Net of interest paid', v: money(e.result.net, cur), s: 'the fund\'s lending result' },
-            { k: 'Tax at fund level', v: money(e.tax, cur), s: e.jurisdiction === 'de' ? 'not German-source income' : 'a partnership: passed through', main: true },
-            { k: 'To the investors', v: money(e.result.afterTax, cur), s: 'taxed in their hands' },
+            { k: 'Net of interest paid', v: bigMoney(e.result.net, cur), s: 'the fund\'s lending result' },
+            { k: 'Tax at fund level', v: bigMoney(e.tax, cur), s: e.jurisdiction === 'de' ? 'not German-source income' : 'a partnership: passed through', main: true },
+            { k: 'To the investors', v: bigMoney(e.result.afterTax, cur), s: 'taxed in their hands' },
           ]
   const lines = e.lines.map((l) => `<tr><td>${esc(l.label)}</td><td class="num">${money(l.amount, cur)}</td></tr>`).join('')
   const steps = e.steps.map((s) => `<li>${esc(s.text)}${s.rules.map((id) => rules.get(id)).filter(Boolean).map((r) => ` <span class="ref" title="${esc(r.why)}">${esc(r.basis)}</span>`).join('')}</li>`).join('')

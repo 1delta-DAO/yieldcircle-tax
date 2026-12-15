@@ -130,10 +130,40 @@ export async function yearEvents(
       reason: `the Solana index's history starts on ${historyFrom.slice(0, 10)}: anything before it is missing`,
     })
 
+  fillMeta([...seen.values(), ...before.values(), ...after.values()])
   const events = [...seen.values()].sort(compareEvents)
   const prior = [...before.values()].sort(compareEvents)
   const later = Date.parse(toIso) <= now.getTime() ? [...after.values()].sort(compareEvents) : null
   return { events, prior, priorComplete, later, truncated }
+}
+
+/**
+ * Fills what the index left out of an event from the wallet's other events. Some instructions
+ * (Loopscale `RepayPrincipal`) are booked with the asset alone: no market, no symbol, no decimals.
+ * The market comes from another event of the same position account, side and asset; symbol and
+ * decimals from any event of the same token. Without them the repayment would stand as a position
+ * of its own, in raw units, and the loan it repays would never close.
+ */
+export function fillMeta(events: IndexEvent[]): void {
+  const market = new Map<string, IndexEvent>()
+  const token = new Map<string, IndexEvent>()
+  const posKey = (e: IndexEvent) => `${e.chain}|${e.posId}|${e.side}|${e.asset}`
+  for (const e of events) {
+    if (!e.asset) continue
+    if (e.marketUid && e.posId && !market.has(posKey(e))) market.set(posKey(e), e)
+    if (e.decimals >= 0 && e.symbol && !token.has(`${e.chain}|${e.asset}`)) token.set(`${e.chain}|${e.asset}`, e)
+  }
+  for (const e of events) {
+    if (!e.asset) continue
+    if (!e.marketUid) {
+      const m = market.get(posKey(e))
+      if (m) Object.assign(e, { marketUid: m.marketUid, marketName: m.marketName, lenderKey: m.lenderKey, lenderName: m.lenderName })
+    }
+    if (e.decimals < 0 || !e.symbol) {
+      const t = token.get(`${e.chain}|${e.asset}`)
+      if (t) Object.assign(e, { decimals: e.decimals < 0 ? t.decimals : e.decimals, symbol: e.symbol || t.symbol })
+    }
+  }
 }
 
 export function compareEvents(a: IndexEvent, b: IndexEvent) {

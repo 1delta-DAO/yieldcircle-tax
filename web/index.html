@@ -4,64 +4,108 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>YieldCircle Tax Records</title>
+  <meta name="description" content="Every deposit, withdrawal, borrow, repayment and liquidation of your DeFi lending year, priced from CoinGecko, with a tax estimate for Germany and the US." />
+  <!-- link previews (X, Telegram, Discord, Slack …). scripts/deploy.sh makes the image URL absolute, which X needs -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="YieldCircle" />
+  <meta property="og:title" content="YieldCircle Tax Records: your DeFi lending year, priced" />
+  <meta property="og:description" content="Paste or connect a wallet and get every lending event priced at the moment it happened, the CSVs your tax software wants, and a tax estimate for Germany and the US." />
+  <meta property="og:image" content="/og.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="YieldCircle Tax Records: a priced record of your DeFi lending year" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="YieldCircle Tax Records: your DeFi lending year, priced" />
+  <meta name="twitter:description" content="Every lending event priced at the moment it happened, with a tax estimate for Germany and the US." />
+  <meta name="twitter:image" content="/og.png" />
   <meta name="theme-color" content="#000000" />
   <meta name="api" content="" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700;900&family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
+  <div class="bg" aria-hidden="true"><i></i><i></i><i></i></div>
+
   <header>
     <div class="wrap bar">
       <a class="logo" href="/" aria-label="YieldCircle"><img src="/logo.svg" alt="YieldCircle" width="131" height="30" /></a>
       <span class="product">Tax Records</span>
       <span class="sp"></span>
-      <span class="tag">test console</span>
+      <a class="ghost" href="https://github.com/1delta-DAO/yieldcircle-tax" target="_blank" rel="noopener">GitHub ↗</a>
     </div>
   </header>
 
+  <div class="tape" aria-hidden="true"><div class="tape-run" id="tape"></div></div>
+
   <main class="wrap">
-    <section class="card intake">
-      <h1>A priced record of your <em>DeFi lending year</em></h1>
-      <p class="lead">
-        Every deposit, withdrawal, borrow, repayment and liquidation, priced from CoinGecko at the
-        moment it happened, with the breakdowns your accountant asks for.
-      </p>
-      <form id="form">
-        <label for="wallets">Wallet addresses <span class="hint">Solana or EVM, one per line, up to 10</span></label>
-        <textarea id="wallets" rows="2" spellcheck="false" autocomplete="off" placeholder="Paste an address: So1ana… or 0x…" required></textarea>
-        <div class="row">
-          <div>
-            <label for="year">Tax year</label>
-            <select id="year"><option>2026</option><option>2025</option></select>
+    <section class="intro">
+      <div class="intro-copy">
+        <p class="eyebrow"><span>Solana + EVM</span><span>Germany + United States</span><span>Person · Company · Fund</span></p>
+        <h1>A priced record of your <em>DeFi lending year</em></h1>
+        <p class="lead">
+          Every deposit, withdrawal, borrow, repayment and liquidation, priced from CoinGecko at the
+          moment it happened, with the breakdowns your accountant asks for.
+        </p>
+        <form id="form" class="ticket">
+          <div class="field-head">
+            <label for="wallets">Wallet addresses <span class="hint">Solana or EVM, one per line, up to 10</span></label>
+            <div class="connect">
+              <button type="button" id="connect" aria-haspopup="true" aria-expanded="false"><span class="dot"></span>Connect wallet</button>
+              <div id="walletMenu" class="wallet-menu" hidden></div>
+            </div>
           </div>
-          <div>
-            <label for="jurisdiction">Tax jurisdiction</label>
-            <select id="jurisdiction">
-              <option value="de" selected>Germany</option><option value="us">United States</option><option value="">Other: records only</option>
-            </select>
+          <textarea id="wallets" rows="2" spellcheck="false" autocomplete="off" placeholder="Paste an address: So1ana… or 0x…" required></textarea>
+          <p class="hint" id="connectNote" hidden></p>
+          <div class="row">
+            <div>
+              <label for="year">Tax year</label>
+              <select id="year"><option>2026</option><option>2025</option></select>
+            </div>
+            <div>
+              <label for="jurisdiction">Tax jurisdiction</label>
+              <select id="jurisdiction">
+                <option value="us" selected>United States</option><option value="de">Germany</option><option value="">Other: records only</option>
+              </select>
+            </div>
+            <div>
+              <label for="currency">Currency <span class="hint" id="currencyHint"></span></label>
+              <select id="currency">
+                <option selected>USD</option><option>EUR</option><option>GBP</option><option>CHF</option>
+                <option>CAD</option><option>AUD</option><option>JPY</option><option>SGD</option>
+              </select>
+            </div>
+            <button id="go" type="submit">Build report <span aria-hidden="true">→</span></button>
           </div>
-          <div>
-            <label for="currency">Currency <span class="hint" id="currencyHint"></span></label>
-            <select id="currency">
-              <option>USD</option><option selected>EUR</option><option>GBP</option><option>CHF</option>
-              <option>CAD</option><option>AUD</option><option>JPY</option><option>SGD</option>
-            </select>
-          </div>
-          <button id="go" type="submit">Build report</button>
-        </div>
-        <p id="formError" class="error" hidden></p>
-      </form>
+          <p id="formError" class="error" hidden></p>
+        </form>
+      </div>
+      <div class="orbit" id="orbit" aria-hidden="true"></div>
+    </section>
+
+    <section id="examples" class="examples" hidden>
+      <div class="ex-head">
+        <h3><span class="live" aria-hidden="true"></span>Earning right now</h3>
+        <p class="hint">Live lending positions from the 1delta index, biggest earners first. Tap a bubble to build that wallet's year.</p>
+      </div>
+      <div class="bubbles" id="bubbles"></div>
     </section>
 
     <section id="progress" class="card" hidden>
       <div class="progress-head"><span id="stage">Queued</span><span id="count"></span></div>
       <div class="meter"><div id="meterFill"></div></div>
-      <p class="hint">A busy wallet can take a few minutes.</p>
+      <div class="progress-foot">
+        <p class="hint">A busy wallet can take a few minutes.</p>
+        <button type="button" class="reset" data-reset>Cancel</button>
+      </div>
     </section>
 
-    <section id="failed" class="card error-card" hidden></section>
+    <section id="failed" class="card error-card" hidden>
+      <p id="failedMsg"></p>
+      <button type="button" class="reset" data-reset><span aria-hidden="true">↺</span> Start over</button>
+    </section>
 
     <section id="result" hidden>
       <div class="result-head">
@@ -72,11 +116,12 @@
         <div class="head-tools">
           <div class="jur-pick"><span class="lbl">Tax jurisdiction</span>
             <div class="seg jur" role="tablist">
-              <button type="button" data-j="de" aria-pressed="false">Germany</button>
               <button type="button" data-j="us" aria-pressed="false">United States</button>
+              <button type="button" data-j="de" aria-pressed="false">Germany</button>
             </div>
           </div>
           <div class="downloads" id="downloads"></div>
+          <button type="button" class="reset" data-reset title="Clear the report and the form"><span aria-hidden="true">↺</span> Reset</button>
         </div>
       </div>
 
@@ -206,6 +251,7 @@
 
   <div id="tip" class="tip" hidden></div>
 
+  <div class="outro wrap" aria-hidden="true">Tax Records</div>
   <footer class="wrap">
     <span>Prices by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko</a></span>
     <span>Not tax advice: this records what happened. Your tax software or accountant applies the rules.</span>

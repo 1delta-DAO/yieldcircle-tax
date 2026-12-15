@@ -178,7 +178,7 @@ export function consultantReport(report: Report & { explorers?: Record<string, s
   const positions = e.positions
     .map((p) => {
       const src = byRef.get(p.ref)
-      const mine = src?.side === 'borrow' ? ['borrow', 'repay'] : ['deposit', 'withdraw', 'liquidation']
+      const mine = src?.side === 'borrow' ? ['borrow', 'repay', 'liquidation_repay'] : ['deposit', 'withdraw', 'liquidation']
       const own = src ? rowsOf(src, report.rows).filter((r) => r.chain === src.chain && mine.includes(r.type)) : []
       return `<div class="pos">
       <div class="pos-head"><h3>${esc(p.venue)} · ${esc(p.market)} · ${esc(p.side)} ${esc(p.symbol)}</h3><span class="pill ${p.outcome}">${OUTCOME[p.outcome]}</span></div>

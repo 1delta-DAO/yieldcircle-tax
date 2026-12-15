@@ -79,9 +79,9 @@ in the terminal, the CSVs are saved to `out/<address>-<year>-<currency>/`, and t
 report opens in the browser at the link it prints. `--year` and `--currency` set the
 defaults; `pnpm dev` is the same server without the prompt.
 
-### The test console
+### The web page
 
-Enter one or more addresses, a year and a currency, and get the report: summary, positions,
+Connect a wallet or enter one or more addresses, a year and a currency, and get the report: summary, positions,
 the ledger with its flags, the not-covered list with explorer links, the CSV downloads, and
 a tax estimate for Germany (report in EUR) or the US (report in USD): enter your other
 taxable income and it shows the extra tax, line by line, with its assumptions. Pick

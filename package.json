@@ -11,6 +11,7 @@
     "dev": "tsx cli/src/serve.ts --no-prompt",
     "record": "tsx cli/src/record.ts",
     "dev:worker": "pnpm --filter @yieldcircle-tax/service dev",
+    "bench": "tsx cli/src/bench.ts",
     "deploy:all": "bash scripts/deploy.sh"
   },
   "devDependencies": {

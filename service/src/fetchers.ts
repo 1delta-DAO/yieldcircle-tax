@@ -3,6 +3,8 @@ import { CoinGecko } from './coingecko.js'
 import { EvmRpc } from './evm.js'
 import { Limiter, noCache, type Cache } from './http.js'
 import { indexEvents, indexOpenPositions } from './indexApi.js'
+
+export { indexExamples, type Example } from './indexApi.js'
 import { SolanaRpc } from './solana.js'
 
 export { CoinGecko } from './coingecko.js'

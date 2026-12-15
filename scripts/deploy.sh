@@ -11,6 +11,7 @@
 # Settings (environment, all optional):
 #   ORIGINS        browser origins let into the APIs, overriding ALLOWED_ORIGINS in the configs
 #   PAGES_PROJECT  Pages project name; default yieldcircle-tax-web
+#   SITE_URL       the page's public URL, for link previews; default https://<PAGES_PROJECT>.pages.dev
 #   API_URL        the report service's URL for the page; default its custom domain, else workers.dev
 #
 # The Worker configs (service/wrangler.toml, proxy/wrangler.*.toml) are gitignored: they hold this
@@ -30,6 +31,7 @@ ROOT=$PWD
 DRY=${DRY_RUN:-}
 PAGES_PROJECT=${PAGES_PROJECT:-yieldcircle-tax-web}
 ORIGINS=${ORIGINS:-}
+SITE_URL=${SITE_URL:-https://$PAGES_PROJECT.pages.dev}
 export WRANGLER_HIDE_BANNER=true WRANGLER_SEND_METRICS=false
 
 step() { printf '\n\033[1m== %s\033[0m\n' "$*" >&2; }
@@ -151,10 +153,14 @@ TAX_URL=$(deploy proxy wrangler.tax.toml "$TMP/proxy.json")
 step "web page (Pages: $PAGES_PROJECT)"
 mkdir -p "$TMP/web" && cp -R "$ROOT/web/." "$TMP/web/"
 node -e '
-  const fs = require("fs"), [file, api] = process.argv.slice(1)
-  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(/<meta name="api" content="[^"]*"/, `<meta name="api" content="${api}"`))
-' "$TMP/web/index.html" "$API_URL"
-grep -o '<meta name="api"[^>]*>' "$TMP/web/index.html"
+  const fs = require("fs"), [file, api, site] = process.argv.slice(1)
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8")
+    .replace(/<meta name="api" content="[^"]*"/, `<meta name="api" content="${api}"`)
+    // link previews: X wants an absolute image URL
+    .replaceAll(`content="/og.png"`, `content="${site}/og.png"`)
+    .replace(`<meta property="og:type"`, `<meta property="og:url" content="${site}/" />\n  <meta property="og:type"`))
+' "$TMP/web/index.html" "$API_URL" "$SITE_URL"
+grep -oE '<meta (name="api"|property="og:(url|image)")[^>]*>' "$TMP/web/index.html"
 if [ -z "$DRY" ]; then
   wr pages project list 2>/dev/null | grep -q " $PAGES_PROJECT " || wr pages project create "$PAGES_PROJECT" --production-branch main
   wr pages deploy "$TMP/web" --project-name "$PAGES_PROJECT" --branch main --commit-dirty=true

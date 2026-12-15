@@ -415,7 +415,7 @@ export function taxItems(report: Report, j: Jurisdiction, entity: Entity = 'indi
           rules: R('interest_paid', ...(corp ? (['interest_limit'] as RuleKey[]) : []), ...(accrual ? (['accrual'] as RuleKey[]) : []), 'principal'),
         })
       }
-    } else if (p.status === 'closed' && p.out.amount !== '0' && p.interest === null && isSupply && !own.some((r) => r.type === 'liquidation')) {
+    } else if (p.status === 'closed' && p.out.amount !== '0' && p.interest === null && isSupply && !own.some((r) => r.type === 'liquidation' || r.type === 'liquidation_repay')) {
       // closed in the year, but its start (or part of its history) is outside what the report holds
       items.push({
         ...base,
@@ -428,6 +428,16 @@ export function taxItems(report: Report, j: Jurisdiction, entity: Entity = 'indi
       })
     }
   }
+  // a liquidation is two rows of one transaction: the collateral seized, and the debt it cleared
+  const txKey = (r: Row) => `${r.wallet}|${r.chain}|${r.tx}`
+  const liq = new Map<string, { seized: Row[]; cleared: Row[] }>()
+  for (const r of report.rows) {
+    if (r.type !== 'liquidation' && r.type !== 'liquidation_repay') continue
+    const l = liq.get(txKey(r)) ?? { seized: [], cleared: [] }
+    liq.set(txKey(r), l)
+    ;(r.type === 'liquidation' ? l.seized : l.cleared).push(r)
+  }
+  const cur = report.currency.toUpperCase()
   for (const r of report.rows) {
     const base = { date: r.time, venue: r.venue, market: r.market, symbol: r.symbol || r.asset.slice(0, 6), amount: r.amount, value: r.value, ref: null }
     if (r.type === 'claim')
@@ -438,14 +448,34 @@ export function taxItems(report: Report, j: Jurisdiction, entity: Entity = 'indi
         treatment: CLAIM_TREATMENT[book],
         rules: r.value === null ? R('unpriced', 'reward') : R('reward', 'threshold'),
       })
-    else if (r.type === 'liquidation')
+    else if (r.type === 'liquidation') {
+      // what the collateral was sold for is the debt it cleared, not its market value: the
+      // difference is the liquidator's bonus, a loss that sits in the lower proceeds
+      const { seized, cleared } = liq.get(txKey(r))!
+      const sum = (rows: Row[]) => (rows.length && rows.every((x) => x.value !== null) ? rows.reduce((s, x) => s + x.value!, 0) : null)
+      const debt = sum(cleared)
+      const market = sum(seized)
+      // several collaterals seized in one transaction share the debt by their value
+      const share = seized.length === 1 ? 1 : market && r.value !== null ? r.value / market : null
+      const proceeds = debt !== null && share !== null ? round2(debt * share) : null
+      let note = ''
+      if (proceeds !== null) {
+        note = `. Sold for the debt it cleared: ${cleared.map((x) => tok(x.amount, x.symbol)).join(' + ')}${seized.length > 1 ? ` (this collateral's share: ${cash(proceeds, cur)})` : ''}`
+        if (r.value !== null) {
+          const lost = round2(r.value - proceeds)
+          note += `. The collateral was worth about ${cash(round2(r.value), cur)} at the time`
+          if (lost > 0) note += `, so about ${cash(lost, cur)} (${pctText(lost / r.value)}) went to the liquidator`
+        }
+      }
       items.push({
         ...base,
         kind: 'disposal',
         counted: false,
-        treatment: DISPOSAL_TREATMENT[book].liquidation,
+        value: proceeds ?? r.value,
+        treatment: DISPOSAL_TREATMENT[book].liquidation + note,
         rules: R('liquidation'),
       })
+    }
     else if (r.type === 'swap_out')
       items.push({
         ...base,
@@ -502,7 +532,7 @@ export function positionRulings(
     ]
     const minus = p.opening ? ` − ${tok(p.opening.amount, p.symbol)} held on 1 January` : ''
     if (p.round) facts.unshift(`Emptied and filled again in ${report.year}: this is round ${p.round} of ${p.rounds}, ${p.from?.slice(0, 10)} to ${p.to?.slice(0, 10)}`)
-    const liquidated = rowsOf(p, report.rows).some((r) => r.type === 'liquidation')
+    const liquidated = rowsOf(p, report.rows).some((r) => r.type === 'liquidation' || r.type === 'liquidation_repay')
     let outcome: Outcome
     let summary: string
     let rules: string[]
@@ -540,8 +570,12 @@ export function positionRulings(
     } else if (liquidated) {
       outcome = 'review'
       rules = R('liquidation', 'principal')
-      facts.push('Part of the position was seized in a liquidation: see the liquidation among the single events')
-      summary = 'Liquidated: the collateral sold is a disposal, listed separately'
+      facts.push(
+        supply
+          ? 'Part of the position was seized in a liquidation: see the liquidation among the single events'
+          : 'Part of the loan was repaid by a liquidation, out of the collateral seized: see the liquidation among the single events',
+      )
+      summary = supply ? 'Liquidated: the collateral sold is a disposal, listed separately' : 'Liquidated: part of the loan was repaid from the collateral; its interest is not split out'
     } else if (p.status === 'open') {
       outcome = 'open'
       if (entity === 'individual') {

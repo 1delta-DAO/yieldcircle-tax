@@ -145,7 +145,7 @@ a swap and a deposit.
 |---|---|
 | `time`, `chain`, `tx` | block time (UTC), chain, hash |
 | `venue`, `market`, `position` | Kamino / Jupiter Lend / Aave …, market name, position account |
-| `type` | `deposit`, `withdraw`, `borrow`, `repay`, `liquidation`, `claim`, `swap_out`, `swap_in`, `fee`, `rent_paid`, `rent_refund`, `not_covered` |
+| `type` | `deposit`, `withdraw`, `borrow`, `repay`, `liquidation` (collateral seized), `liquidation_repay` (the debt it cleared), `claim`, `swap_out`, `swap_in`, `fee`, `rent_paid`, `rent_refund`, `not_covered` |
 | `asset`, `symbol`, `amount` | mint or address, ticker, decimal amount |
 | `price`, `value`, `currency` | CoinGecko price, amount × price, the chosen currency |
 | `price_time`, `price_source`, `granularity` | see § 4 |

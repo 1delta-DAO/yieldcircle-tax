@@ -71,6 +71,7 @@ export type RowType =
   | 'borrow'
   | 'repay'
   | 'liquidation'
+  | 'liquidation_repay'
   | 'claim'
   | 'swap_out'
   | 'swap_in'

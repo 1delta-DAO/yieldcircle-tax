@@ -11,6 +11,8 @@ export const KOINLY_COLUMNS = [
 /**
  * Koinly's universal format. Labels only where the row's nature is not a tax choice: a borrow is
  * a `loan`, a repayment `loan repayment`, a liquidation `liquidate`, a claim `reward`, a tip `cost`.
+ * A liquidation with both its legs is a trade of the collateral for the debt asset, then a loan
+ * repayment of that asset: the wallet never held it, so a bare repayment would not balance.
  * Deposits and withdrawals carry no label: whether they are disposals is the user's rule to apply.
  * Rent deposits and not-covered rows are in the ledger only (rent is refundable; a not-covered
  * row has no amount). The network fee folds into the transaction's first row.
@@ -21,6 +23,7 @@ const DIRECTION: Record<string, { dir: 'sent' | 'received'; label: string }> = {
   borrow: { dir: 'received', label: 'loan' },
   repay: { dir: 'sent', label: 'loan repayment' },
   liquidation: { dir: 'sent', label: 'liquidate' },
+  liquidation_repay: { dir: 'sent', label: 'loan repayment' },
   claim: { dir: 'received', label: 'reward' },
   swap_out: { dir: 'sent', label: '' },
   swap_in: { dir: 'received', label: '' },
@@ -57,6 +60,14 @@ export function koinlyCsv(report: Report): string {
         const i = ins[0]!
         const [fa, fc] = take()
         lines.push([date(r.time), r.amount, cur(r), i.amount, cur(i), fa, fc, fmtNum(r.value ?? i.value), r.currency, '', 'swap', r.tx])
+        continue
+      }
+      // the collateral seized, sold for the debt it cleared
+      const debt = rows.filter((x) => x.type === 'liquidation_repay')
+      if (r.type === 'liquidation' && debt.length === 1 && rows.filter((x) => x.type === 'liquidation').length === 1) {
+        const d = debt[0]!
+        const [fa, fc] = take()
+        lines.push([date(r.time), r.amount, cur(r), d.amount, cur(d), fa, fc, fmtNum(d.value ?? r.value), r.currency, '', desc(r), r.tx])
         continue
       }
       const [fa, fc] = feeOnly ? (feeUsed = true, [null, null]) : take()

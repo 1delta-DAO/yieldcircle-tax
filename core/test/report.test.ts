@@ -241,6 +241,15 @@ describe('summarizePositions: rounds', () => {
   })
 })
 
+describe('summarizePositions: a holding the index now lists under another market', () => {
+  it('is open when the same account, side and asset is held', () => {
+    const loan = ev({ kind: 'borrow', side: 'borrow', posId: 'loan1', marketUid: 'LOOPSCALE_USDC_PT:solana:USDC' })
+    const held = { posId: 'loan1', side: 'borrow', marketUid: 'LOOPSCALE_USDC_ONyc:solana:USDC' }
+    expect(summarizePositions([{ wallet: W, e: loan }], [], new Map([[W, [held]]]))[0]!.status).toBe('open')
+    expect(summarizePositions([{ wallet: W, e: loan }], [], new Map([[W, [{ ...held, marketUid: 'LOOPSCALE_x:solana:USDT' }]]]))[0]!.status).toBe('unknown')
+  })
+})
+
 describe('summarizePositions: positions carried into the year', () => {
   const t = (d: string) => `${d}T12:00:00.000Z`
   const share = { side: 'share', posId: '', decimals: 6, asset: 'PYUSD', symbol: 'PYUSD' }
