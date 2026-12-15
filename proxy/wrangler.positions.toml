@@ -1,0 +1,20 @@
+# Position-index proxy: pnpm --filter @yieldcircle-tax/proxy deploy:positions
+name = "yieldcircle-positions-proxy"
+main = "src/positions.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+# the edge cache (Cache API) works on a custom domain, not on *.workers.dev
+workers_dev = true
+
+[vars]
+SOL_INDEX_URL = "https://sol-positions.1delta.io"
+EVM_INDEX_URL = "https://positions.1delta.io"
+CACHE_SECONDS = "60"
+ALLOWED_ORIGINS = "https://yieldcircle.io"
+
+# Secrets (wrangler secret put … -c wrangler.positions.toml): PROXY_TOKEN (optional)
+
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "1102"
+simple = { limit = 120, period = 60 }

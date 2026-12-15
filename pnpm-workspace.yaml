@@ -2,3 +2,4 @@ packages:
   - core
   - service
   - cli
+  - proxy

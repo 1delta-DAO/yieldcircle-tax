@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": { "rootDir": ".", "outDir": "../dist/proxy", "lib": ["ES2022"], "types": ["@cloudflare/workers-types"] },
+  "include": ["src"],
+  "references": [{ "path": "../core" }]
+}

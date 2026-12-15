@@ -16,13 +16,12 @@ import {
   CHAINS,
   buildReport,
   consultantReport,
-  estimateTax,
   familyOf,
   koinlyCsv,
   ledgerCsv,
   positionsCsv,
   profileFromQuery,
-  taxEstimateError,
+  taxFromQuery,
   type Fetchers,
   type Report,
 } from '@yieldcircle-tax/core'
@@ -105,6 +104,14 @@ export async function validate(body: any, deps: ApiDeps): Promise<Job | string> 
 
 const ID = /^[0-9a-f-]{36}$/
 
+/** The tax estimate for `report` as JSON, or as the consultant's printable report when `html`. */
+export function taxResponse(report: Report, q: URLSearchParams, html: boolean, headers: Record<string, string> = {}): Response {
+  const estimate = taxFromQuery(report, q)
+  if (typeof estimate === 'string') return json({ error: estimate }, 400, headers)
+  if (html) return new Response(consultantReport(report, estimate), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...headers } })
+  return json(estimate, 200, headers)
+}
+
 export async function handle(req: Request, deps: ApiDeps): Promise<Response | null> {
   const h = cors(req, deps)
   const url = new URL(req.url)
@@ -136,13 +143,7 @@ export async function handle(req: Request, deps: ApiDeps): Promise<Response | nu
     if (typeof profile === 'string') return json({ error: profile }, 400, h)
     const body = await deps.blobs.get(`reports/${id}/report.json`)
     if (!body) return json({ error: 'not found' }, 404, h)
-    const report = (await new Response(body).json()) as Report
-    const err = taxEstimateError(report, profile.jurisdiction)
-    if (err) return json({ error: err }, 400, h)
-    const estimate = estimateTax(report, profile)
-    if (parts[2] === 'tax-report.html')
-      return new Response(consultantReport(report, estimate), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...h } })
-    return json(estimate, 200, h)
+    return taxResponse((await new Response(body).json()) as Report, url.searchParams, parts[2] === 'tax-report.html', h)
   }
   if (parts.length === 3 && parts[2]!.endsWith('.csv')) {
     const name = parts[2]!.slice(0, -4)

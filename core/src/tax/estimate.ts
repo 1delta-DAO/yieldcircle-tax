@@ -232,6 +232,16 @@ export function taxEstimateError(report: Pick<Report, 'year' | 'currency'>, j: s
   return null
 }
 
+/** The currency a report needs for an estimate in `j`. */
+export const taxCurrency = (j: Jurisdiction): string => CURRENCY[j]
+
+/** The estimate for a report and the query of a tax request (as profileFromQuery reads it), or why there is none. */
+export function taxFromQuery(report: Report, q: { get(key: string): string | null }): TaxEstimate | string {
+  const profile = profileFromQuery(q)
+  if (typeof profile === 'string') return profile
+  return taxEstimateError(report, profile.jurisdiction) ?? estimateTax(report, profile)
+}
+
 /** Identifies a position across items and rulings. */
 export const positionRef = (p: Pick<PositionSummary, 'wallet' | 'chain' | 'marketUid' | 'position' | 'side' | 'asset' | 'round'>) =>
   [p.wallet, p.chain, p.marketUid, p.position, p.side, p.asset, p.round ?? 1].join('|')

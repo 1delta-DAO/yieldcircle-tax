@@ -1,0 +1,15 @@
+{
+  "name": "@yieldcircle-tax/proxy",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:coingecko": "CHOKIDAR_USEPOLLING=1 WRANGLER_HIDE_BANNER=true wrangler dev -c wrangler.coingecko.toml --env-file ../.env --port 8790 --inspector-port 9290 --var ALLOWED_ORIGINS:*",
+    "dev:positions": "CHOKIDAR_USEPOLLING=1 WRANGLER_HIDE_BANNER=true wrangler dev -c wrangler.positions.toml --env-file ../.env --port 8791 --inspector-port 9291 --var ALLOWED_ORIGINS:*",
+    "dev:tax": "CHOKIDAR_USEPOLLING=1 WRANGLER_HIDE_BANNER=true wrangler dev -c wrangler.tax.toml --port 8792 --inspector-port 9292 --var ALLOWED_ORIGINS:* --var SERVICE_URL:http://localhost:8787",
+    "deploy:coingecko": "wrangler deploy -c wrangler.coingecko.toml",
+    "deploy:positions": "wrangler deploy -c wrangler.positions.toml",
+    "deploy:tax": "wrangler deploy -c wrangler.tax.toml"
+  },
+  "dependencies": { "@yieldcircle-tax/core": "workspace:*" },
+  "devDependencies": { "@cloudflare/workers-types": "^4.20241205.0", "wrangler": "^4.0.0" }
+}

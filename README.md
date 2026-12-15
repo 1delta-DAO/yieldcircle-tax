@@ -127,6 +127,7 @@ core/      the pipeline as pure functions: events, coverage gate, tx detail, pri
            CSV exports. No I/O: every fetcher is passed in (core/src/types.ts, Fetchers).
 service/   fetchers (1delta index, Solana and EVM RPC, CoinGecko) and the Cloudflare Worker.
 cli/       pnpm report, pnpm record, pnpm dev (local API + test page).
+proxy/     the CoinGecko, position-index and tax-API Workers (docs/proxies.md).
 web/       the test page.
 fixtures/  reports recorded from mainnet, replayed offline by the golden test.
 ```
@@ -154,6 +155,13 @@ summary; `GET /report/:id/report.json` → rows, positions and coverage;
 `GET /report/:id/<name>.csv` → the file (`yieldcircle-ledger`, `koinly`,
 `positions`). Add an R2 lifecycle rule deleting `reports/` after 7 days.
 
+### The proxy Workers
+
+`proxy/` holds three more Workers, each deployed on its own: a CoinGecko proxy (adds the key
+and caches at the edge), a position-index proxy (one host for Solana and EVM wallets), and a
+tax API (`POST /tax`, then `GET /tax/:id?jurisdiction=…` for the estimate, or
+`POST /tax/estimate` with a `report.json`). See [Proxy Workers](docs/proxies.md).
+
 ## Screenshots _(to come)_
 
 ## Demo _(to come)_
@@ -163,6 +171,7 @@ summary; `GET /report/:id/report.json` → rows, positions and coverage;
 - [Design](docs/design.md): the pipeline, the row format, the architecture, the schedule.
 - [Implementation plan](docs/implementation-plan.md): milestones, tests, timeline, what gets cut first.
 - [Tax rules](docs/tax-rules.md): what the Germany and US estimates assume, the rates, the sources.
+- [Proxy Workers](docs/proxies.md): the CoinGecko, position-index and tax-API Workers: routes, caching, access, deploy.
 - [Coverage](docs/coverage.md): how complete the Solana record is, measured.
 
 ## Attribution

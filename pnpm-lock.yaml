@@ -32,6 +32,19 @@ importers:
 
   core: {}
 
+  proxy:
+    dependencies:
+      '@yieldcircle-tax/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: ^4.20241205.0
+        version: 4.20260702.1
+      wrangler:
+        specifier: ^4.0.0
+        version: 4.173.1(@types/node@22.20.8)(vitest@3.2.7(@types/node@22.20.8)(tsx@4.23.15))
+
   service:
     dependencies:
       '@yieldcircle-tax/core':

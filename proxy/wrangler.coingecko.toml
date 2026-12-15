@@ -1,0 +1,19 @@
+# CoinGecko proxy: pnpm --filter @yieldcircle-tax/proxy deploy:coingecko
+name = "yieldcircle-coingecko-proxy"
+main = "src/coingecko.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+# the edge cache (Cache API) works on a custom domain, not on *.workers.dev
+workers_dev = true
+
+[vars]
+COINGECKO_BASE_URL = "https://pro-api.coingecko.com/api/v3"
+ALLOWED_ORIGINS = "https://yieldcircle.io"
+
+# Secrets (wrangler secret put … -c wrangler.coingecko.toml): COINGECKO_API_KEY, PROXY_TOKEN (optional)
+
+# per client IP; namespace_id is any integer unique to this account
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "1101"
+simple = { limit = 120, period = 60 }

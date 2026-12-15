@@ -1,0 +1,22 @@
+# Tax-results API: pnpm --filter @yieldcircle-tax/proxy deploy:tax (after the service in ../service)
+name = "yieldcircle-tax-api"
+main = "src/tax.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[vars]
+ALLOWED_ORIGINS = "https://yieldcircle.io"
+
+# Secrets (wrangler secret put … -c wrangler.tax.toml): PROXY_TOKEN (optional)
+
+# the report service (service/wrangler.toml); it rate-limits report jobs per client IP itself
+[[services]]
+binding = "API"
+service = "yieldcircle-tax"
+
+# for POST /tax/estimate, which computes here
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "1103"
+simple = { limit = 60, period = 60 }
