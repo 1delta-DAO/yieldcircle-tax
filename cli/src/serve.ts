@@ -90,7 +90,7 @@ createServer(async (req, res) => {
   }
 }).listen(port, '127.0.0.1', () => {
   console.log(`yieldcircle-tax dev: http://127.0.0.1:${port}`)
-  console.log(chainReads ? 'chain reads: on' : 'chain reads: off (index-only reports; set SOLANA_RPC_URL to a provider or CHAIN_READS=on)')
+  console.log(chainReads ? 'chain reads: on' : 'chain reads: off (index-only reports; CHAIN_READS=on reads every transaction)')
   if (!env.COINGECKO_API_KEY) console.log('note: no COINGECKO_API_KEY, using the public API (slow)')
   if (process.stdin.isTTY && !process.argv.includes('--no-prompt'))
     void promptLoop({

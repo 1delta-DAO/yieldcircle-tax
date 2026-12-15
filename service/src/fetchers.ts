@@ -85,12 +85,11 @@ export function makeFetchers(env: Env, caches: Caches = { kv: noCache, blobs: no
 export * from './api.js'
 
 /**
- * Whether reports read the chain (fees, rent, loop swaps, coverage check). Deferred by default:
- * on only when CHAIN_READS=on, or when SOLANA_RPC_URL is a provider URL and CHAIN_READS is unset.
+ * Whether reports read every transaction (fees, rent, loop swaps, coverage check): only with
+ * CHAIN_READS=on. Off by default: none of it enters the tax figure, and a busy wallet takes ~10 s
+ * index-only against ~2 min with every transaction read. Index-only still reads the few
+ * transactions whose amount the index booked as 0.
  */
 export function chainReadsFrom(env: Env): boolean {
-  const flag = (env.CHAIN_READS ?? '').toLowerCase()
-  if (flag === 'on') return true
-  if (flag === 'off') return false
-  return !!env.SOLANA_RPC_URL && !env.SOLANA_RPC_URL.includes('api.mainnet-beta.solana.com')
+  return (env.CHAIN_READS ?? '').toLowerCase() === 'on'
 }
