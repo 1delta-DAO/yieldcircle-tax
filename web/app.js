@@ -1,6 +1,7 @@
 // The test console: POST /report, poll /report/:id, then draw report.json.
-// The API is this page's own origin, or ?api=https://… to point it at another deployment.
-const API = (new URLSearchParams(location.search).get('api') || '').replace(/\/$/, '')
+// The API is ?api=https://…, else <meta name="api"> (set when the page is deployed on its own,
+// e.g. to Pages), else this page's own origin (the Worker serves the page itself).
+const API = (new URLSearchParams(location.search).get('api') || document.querySelector('meta[name="api"]')?.content || '').replace(/\/$/, '')
 const $ = (id) => document.getElementById(id)
 
 const FLAGS = {

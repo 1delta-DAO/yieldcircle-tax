@@ -10,7 +10,8 @@
     "start": "tsx cli/src/serve.ts",
     "dev": "tsx cli/src/serve.ts --no-prompt",
     "record": "tsx cli/src/record.ts",
-    "dev:worker": "pnpm --filter @yieldcircle-tax/service dev"
+    "dev:worker": "pnpm --filter @yieldcircle-tax/service dev",
+    "deploy:all": "bash scripts/deploy.sh"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

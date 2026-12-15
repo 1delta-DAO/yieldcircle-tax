@@ -99,6 +99,10 @@ Each script sets its own inspector port, so all three can run at once.
 
 ## Deploy
 
+`pnpm deploy:all` ([scripts/deploy.sh](../scripts/deploy.sh)) deploys everything in one run:
+the report service with its storage, the three Workers here, and `web/` as a Pages site.
+`DRY_RUN=1` bundles without deploying. To deploy only these Workers by hand:
+
 ```sh
 cd proxy
 wrangler secret put COINGECKO_API_KEY -c wrangler.coingecko.toml
