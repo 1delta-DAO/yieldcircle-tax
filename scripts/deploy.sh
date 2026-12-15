@@ -153,8 +153,13 @@ TAX_URL=$(deploy proxy wrangler.tax.toml "$TMP/proxy.json")
 step "web page (Pages: $PAGES_PROJECT)"
 mkdir -p "$TMP/web" && cp -R "$ROOT/web/." "$TMP/web/"
 node -e '
-  const fs = require("fs"), [file, api, site] = process.argv.slice(1)
+  const fs = require("fs"), path = require("path"), crypto = require("crypto"), [file, api, site] = process.argv.slice(1)
+  // the zone may override Pages'"'"' max-age=0 on CSS/JS (Browser Cache TTL): a content hash in the URL
+  // makes a browser holding an old copy fetch the new one with the new page
+  const v = (name) => crypto.createHash("sha256").update(fs.readFileSync(path.join(path.dirname(file), name))).digest("hex").slice(0, 10)
   fs.writeFileSync(file, fs.readFileSync(file, "utf8")
+    .replace(`href="/style.css"`, `href="/style.css?v=${v("style.css")}"`)
+    .replace(`src="/app.js"`, `src="/app.js?v=${v("app.js")}"`)
     .replace(/<meta name="api" content="[^"]*"/, `<meta name="api" content="${api}"`)
     // link previews: X wants an absolute image URL
     .replaceAll(`content="/og.png"`, `content="${site}/og.png"`)
