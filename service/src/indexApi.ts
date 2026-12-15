@@ -1,4 +1,4 @@
-import { chainIdOf, mapIndexEvent, mapOpenPosition, type EventsQuery, type Family, type IndexEvent, type OpenPosition } from '@yieldcircle-tax/core'
+import { chainIdOf, mapIndexEvent, mapLimit, mapOpenPosition, type EventsQuery, type Family, type IndexEvent, type OpenPosition } from '@yieldcircle-tax/core'
 import { fetchJson } from './http.js'
 
 export interface IndexUrls {
@@ -48,18 +48,21 @@ const VENUES: [RegExp, string][] = [
   [/^DRIFT/, 'Drift'],
 ]
 
+/** A wallet with more events than this in the year takes too long to show as an example. */
+export const EXAMPLE_MAX_EVENTS = 100
+
 /**
  * Wallets with a position earning the most per day, from the Solana index's earners board: one
  * bubble per wallet, at most two per venue and asset so the set is varied. Protocol-owned accounts
- * are left out.
+ * are left out, and so are wallets with more than `maxEvents` events this year: a click on a
+ * bubble builds the report, and a busy wallet takes minutes.
  */
-export async function indexExamples(urls: IndexUrls, n = 14): Promise<Example[]> {
+export async function indexExamples(urls: IndexUrls, n = 14, maxEvents = EXAMPLE_MAX_EVENTS, now = new Date()): Promise<Example[]> {
   const r = await fetchJson<{ rows?: any[] }>(`${urls.sol}/earners?limit=80`, { tries: 2 })
-  const out: Example[] = []
+  const candidates: Example[] = []
   const wallets = new Set<string>()
-  const kinds = new Map<string, number>()
   for (const row of r.rows ?? []) {
-    if (out.length >= n) break
+    if (candidates.length >= 3 * n) break
     if (row.accountKind || !row.account || wallets.has(row.account) || !(row.perDayUsd > 0)) continue
     const legs: any[] = Array.isArray(row.legs) ? row.legs : []
     const supplied = legs.filter((l) => l.side !== 'borrow' && l.symbol).map((l) => String(l.symbol))
@@ -67,11 +70,8 @@ export async function indexExamples(urls: IndexUrls, n = 14): Promise<Example[]>
     if (!supplied.length) continue
     const key = String(row.lenderKey ?? '')
     const venue = VENUES.find(([re]) => re.test(key))?.[1] ?? String(legs[0]?.marketName ?? key.split(/[_.:]/)[0])
-    const kind = `${venue}|${supplied.join()}|${borrowed.join()}`
-    if ((kinds.get(kind) ?? 0) >= 2) continue
-    kinds.set(kind, (kinds.get(kind) ?? 0) + 1)
     wallets.add(row.account)
-    out.push({
+    candidates.push({
       wallet: row.account,
       venue,
       supplied: supplied.slice(0, 2),
@@ -82,5 +82,24 @@ export async function indexExamples(urls: IndexUrls, n = 14): Promise<Example[]>
       equityUsd: Math.round(row.equityUsd ?? 0),
     })
   }
+
+  // one page of maxEvents + 1 tells whether a wallet is over the limit; a failed check drops it
+  const since = `${now.getUTCFullYear()}-01-01T00:00:00Z`
+  const small = await mapLimit(candidates, 8, (c) =>
+    indexEvents(urls, c.wallet, 'solana', { since, limit: maxEvents + 1 }).then(
+      (ev) => ev.length <= maxEvents,
+      () => false,
+    ),
+  )
+
+  const out: Example[] = []
+  const kinds = new Map<string, number>()
+  candidates.forEach((c, i) => {
+    if (out.length >= n || !small[i]) return
+    const kind = `${c.venue}|${c.supplied.join()}|${c.borrowed.join()}`
+    if ((kinds.get(kind) ?? 0) >= 2) return
+    kinds.set(kind, (kinds.get(kind) ?? 0) + 1)
+    out.push(c)
+  })
   return out
 }

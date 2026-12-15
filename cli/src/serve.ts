@@ -49,7 +49,7 @@ const deps: ApiDeps = {
   currencies: async () =>
     new Set(await cached(cache, 'cg:vs', 86400, () => fetchJson<string[]>(`${cgBase}/simple/supported_vs_currencies`, { headers: cgHeaders }))),
   examples: () =>
-    cached(cache, 'examples:v1', 600, () =>
+    cached(cache, 'examples:v2', 600, () =>
       indexExamples({ sol: env.SOL_INDEX_URL || 'https://sol-positions.1delta.io', evm: env.EVM_INDEX_URL || 'https://positions.1delta.io' }),
     ),
   allowedOrigins: [],

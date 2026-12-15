@@ -171,14 +171,17 @@ export async function runJob(job: Job, jobs: JobStore, blobs: BlobStore, f: Fetc
   const base = { wallets: job.wallets, year: job.year, currency: job.currency.toUpperCase(), createdAt: new Date().toISOString() }
   try {
     let last = 0
+    // progress writes go out one after another, and all land before the final status: a late one
+    // must never turn "done" back into "running"
+    let writes: Promise<void> = Promise.resolve()
     const report = await buildReport(job.wallets, job.year, job.currency, f, {
       chainReads: opts.chainReads,
       onProgress: (stage, done, total) => {
         if (Date.now() - last < 2000 && done !== total) return
         last = Date.now()
-        void jobs.put(job.id, { ...base, status: 'running', progress: { stage, done, total } })
+        writes = writes.then(() => jobs.put(job.id, { ...base, status: 'running', progress: { stage, done, total } })).catch(() => {})
       },
-    })
+    }).finally(() => writes)
     const files: string[] = []
     for (const [name, fn] of Object.entries(FILES)) {
       await blobs.put(`reports/${job.id}/${name}.csv`, fn(report), 'text/csv; charset=utf-8')

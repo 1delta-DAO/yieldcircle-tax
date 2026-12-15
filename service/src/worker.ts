@@ -1,5 +1,5 @@
 /**
- * The Cloudflare Worker (plan § M6): the API in api.ts on KV (job status), R2 (results and raw
+ * The Cloudflare Worker (plan § M6): the API in api.ts on R2 (job status, results and raw
  * transactions) and a Queue (report jobs), plus the test page in web/ as static assets.
  * Keys live in Worker secrets only.
  */
@@ -28,12 +28,23 @@ const r2Cache = (r2: R2Bucket, prefix: string): Cache => ({
   put: async (k, v) => void (await r2.put(prefix + k, v)),
 })
 
+/**
+ * Job status lives in R2, next to the report (and expires with it, by the lifecycle rule): R2 reads
+ * see the latest write everywhere. KV did not: a read is cached where it happens for 60 s, so a page
+ * polling from one place saw "queued" for a minute while the queue consumer, elsewhere, had long
+ * finished. The per-IP counter can be eventually consistent and stays in KV.
+ */
+const statusKey = (id: string) => `reports/${id}/status.json`
+
 const jobStore = (env: Env): JobStore => ({
   get: async (id) => {
-    const s = await env.JOBS.get(`job:${id}`)
-    return s ? JSON.parse(s) : null
+    const obj = await env.BLOBS.get(statusKey(id))
+    if (obj) return JSON.parse(await obj.text())
+    // jobs created before the status moved to R2
+    const old = await env.JOBS.get(`job:${id}`)
+    return old ? JSON.parse(old) : null
   },
-  put: (id, s) => env.JOBS.put(`job:${id}`, JSON.stringify(s), { expirationTtl: RESULT_TTL }),
+  put: async (id, s) => void (await env.BLOBS.put(statusKey(id), JSON.stringify(s), { httpMetadata: { contentType: 'application/json' } })),
   hit: async (ip) => {
     const key = `rl:${ip}:${Math.floor(Date.now() / 3600_000)}`
     const n = Number((await env.JOBS.get(key)) ?? 0) + 1
@@ -64,10 +75,10 @@ function deps(env: Env): ApiDeps {
       return new Set(list)
     },
     examples: async () => {
-      const hit = await env.PRICES.get('examples:v1')
+      const hit = await env.PRICES.get('examples:v2')
       if (hit) return JSON.parse(hit)
       const list = await indexExamples({ sol: env.SOL_INDEX_URL || 'https://sol-positions.1delta.io', evm: env.EVM_INDEX_URL || 'https://positions.1delta.io' })
-      if (list.length) await env.PRICES.put('examples:v1', JSON.stringify(list), { expirationTtl: 600 })
+      if (list.length) await env.PRICES.put('examples:v2', JSON.stringify(list), { expirationTtl: 600 })
       return list
     },
     allowedOrigins: (env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
