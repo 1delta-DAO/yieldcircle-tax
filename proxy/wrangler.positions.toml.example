@@ -1,16 +1,22 @@
+# Copy to wrangler.positions.toml (gitignored: it holds this account's domains). scripts/deploy.sh
+# copies it on its first run.
 # Position-index proxy: pnpm --filter @yieldcircle-tax/proxy deploy:positions
 name = "yieldcircle-positions-proxy"
 main = "src/positions.ts"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
-# the edge cache (Cache API) works on a custom domain, not on *.workers.dev
-workers_dev = true
+
+# Production: serve it on a custom domain (its zone on this account) and turn workers.dev off,
+# where the edge cache would not apply.
+# routes = [{ pattern = "positions-proxy.example.com", custom_domain = true }]
+# workers_dev = false
+# preview_urls = false
 
 [vars]
 SOL_INDEX_URL = "https://sol-positions.1delta.io"
 EVM_INDEX_URL = "https://positions.1delta.io"
 CACHE_SECONDS = "60"
-ALLOWED_ORIGINS = "https://yieldcircle.io"
+ALLOWED_ORIGINS = "https://yieldcircle.io,https://yieldcircle-tax-web.pages.dev"
 
 # Secrets (wrangler secret put … -c wrangler.positions.toml): PROXY_TOKEN (optional)
 

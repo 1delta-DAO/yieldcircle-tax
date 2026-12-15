@@ -141,8 +141,14 @@ wallets, or wallets whose owners agreed: a fixture holds the addresses.
 
 ### The Worker
 
+`pnpm deploy:all` ([scripts/deploy.sh](scripts/deploy.sh)) does all of the below, plus the proxy
+Workers and the Pages site. The Worker configs are gitignored (account ids, domains): copy
+`service/wrangler.toml.example` to `service/wrangler.toml` (and `proxy/wrangler.*.toml.example`
+likewise), or let the script do it. By hand:
+
 ```sh
 cd service
+cp wrangler.toml.example wrangler.toml
 wrangler kv namespace create JOBS && wrangler kv namespace create PRICES   # ids → wrangler.toml
 wrangler r2 bucket create yieldcircle-tax
 wrangler queues create yieldcircle-tax-reports

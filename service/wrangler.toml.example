@@ -1,7 +1,12 @@
+# Copy to wrangler.toml (gitignored: it holds this account's ids and domains). scripts/deploy.sh
+# copies it on its first run.
 name = "yieldcircle-tax"
 main = "src/worker.ts"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
+
+# Production domain (its zone on this account); the Pages test page is pointed here
+# routes = [{ pattern = "api.example.com", custom_domain = true }]
 
 # the test page; requests that match no file fall through to the API
 [assets]
@@ -11,12 +16,12 @@ directory = "../web"
 COINGECKO_BASE_URL = "https://pro-api.coingecko.com/api/v3"
 SOL_INDEX_URL = "https://sol-positions.1delta.io"
 EVM_INDEX_URL = "https://positions.1delta.io"
-# YieldCircle's two origins (web, and the phone's dev server if any); set before deploying
-ALLOWED_ORIGINS = "https://yieldcircle.io"
+# YieldCircle's web app and the Pages test page (scripts/deploy.sh)
+ALLOWED_ORIGINS = "https://yieldcircle.io,https://yieldcircle-tax-web.pages.dev"
 
 # Secrets (wrangler secret put …): COINGECKO_API_KEY, SOLANA_RPC_URL, RPC_URL_<chainId>
 
-# Fill in the ids from `wrangler kv namespace create JOBS` / `PRICES` before deploying.
+# scripts/deploy.sh creates yieldcircle-tax-JOBS and yieldcircle-tax-PRICES and fills in the ids.
 [[kv_namespaces]]
 binding = "JOBS"
 id = "REPLACE_ME"

@@ -1,12 +1,19 @@
+# Copy to wrangler.tax.toml (gitignored: it holds this account's domains). scripts/deploy.sh
+# copies it on its first run.
 # Tax-results API: pnpm --filter @yieldcircle-tax/proxy deploy:tax (after the service in ../service)
 name = "yieldcircle-tax-api"
 main = "src/tax.ts"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
-workers_dev = true
+
+# Production: serve it on a custom domain (its zone on this account) and turn workers.dev off,
+# where the edge cache would not apply.
+# routes = [{ pattern = "tax-api.example.com", custom_domain = true }]
+# workers_dev = false
+# preview_urls = false
 
 [vars]
-ALLOWED_ORIGINS = "https://yieldcircle.io"
+ALLOWED_ORIGINS = "https://yieldcircle.io,https://yieldcircle-tax-web.pages.dev"
 
 # Secrets (wrangler secret put … -c wrangler.tax.toml): PROXY_TOKEN (optional)
 

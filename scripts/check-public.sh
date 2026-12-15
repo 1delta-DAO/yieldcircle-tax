@@ -17,6 +17,7 @@ for f in "${files[@]}"; do
   case "$f" in
     .env.example) ;;
     .env|.env.*|*.pem|*.key|.dev.vars|*/.dev.vars) report "secret-bearing file would be committed: $f" ;;
+    service/wrangler.toml|proxy/wrangler.*.toml) report "account config would be committed (commit the .example instead): $f" ;;
   esac
 done
 

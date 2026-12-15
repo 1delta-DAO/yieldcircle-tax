@@ -9,9 +9,13 @@
 #   DRY_RUN=1 bash scripts/deploy.sh     # bundles every Worker, deploys nothing
 #
 # Settings (environment, all optional):
-#   ORIGINS        browser origins let into the APIs; default https://yieldcircle.io plus the Pages site
+#   ORIGINS        browser origins let into the APIs, overriding ALLOWED_ORIGINS in the configs
 #   PAGES_PROJECT  Pages project name; default yieldcircle-tax-web
-#   API_URL        the report service's public URL if it has a custom domain; default its workers.dev URL
+#   API_URL        the report service's URL for the page; default its custom domain, else workers.dev
+#
+# The Worker configs (service/wrangler.toml, proxy/wrangler.*.toml) are gitignored: they hold this
+# account's KV ids and domains. A missing one is copied from its committed .example. A Worker whose
+# config has `routes = [{ pattern = "<host>", custom_domain = true }]` is served on that host.
 #   SKIP_CHECK=1   skip `pnpm check`
 #   CLOUDFLARE_ACCOUNT_ID  when your login has several accounts
 #
@@ -25,7 +29,7 @@ ROOT=$PWD
 
 DRY=${DRY_RUN:-}
 PAGES_PROJECT=${PAGES_PROJECT:-yieldcircle-tax-web}
-ORIGINS=${ORIGINS:-https://yieldcircle.io,https://$PAGES_PROJECT.pages.dev}
+ORIGINS=${ORIGINS:-}
 export WRANGLER_HIDE_BANNER=true WRANGLER_SEND_METRICS=false
 
 step() { printf '\n\033[1m== %s\033[0m\n' "$*" >&2; }
@@ -54,17 +58,30 @@ secrets() {
   ' "$ROOT/.env" "$1" "$2"
 }
 
-deploy() { # <dir> <config> <secrets file> [extra args…]; prints the deployed URL last
-  local dir=$1 cfg=$2 sec=$3; shift 3
+# the custom domain a config declares, if any
+domainOf() { { grep -oE 'pattern = "[^"/*]+", custom_domain = true' "$1" || true; } | head -1 | cut -d'"' -f2; }
+
+deploy() { # <dir> <config> <secrets file>; prints the Worker's URL: its custom domain, else workers.dev
+  local dir=$1 cfg=$2 sec=$3 dom
+  local vars=()
+  [ -z "$ORIGINS" ] || vars=(--var "ALLOWED_ORIGINS:$ORIGINS")
+  dom=$(domainOf "$ROOT/$dir/$cfg")
   if [ -n "$DRY" ]; then
-    (cd "$ROOT/$dir" && "$WRANGLER" deploy -c "$cfg" --dry-run --outdir "$TMP/dry-$cfg" "$@" | grep -E "Total Upload|env\.") >&2
-    echo "https://${cfg}.dry-run.workers.dev"
+    (cd "$ROOT/$dir" && "$WRANGLER" deploy -c "$cfg" --dry-run --outdir "$TMP/dry-$cfg" "${vars[@]}" | grep -E "Total Upload|env\.") >&2
+    echo "https://${dom:-$cfg.dry-run.workers.dev}"
     return
   fi
   local log="$TMP/deploy-$cfg.log"
-  (cd "$ROOT/$dir" && "$WRANGLER" deploy -c "$cfg" --secrets-file "$sec" "$@" 2>&1 | tee "$log" >&2)
-  grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' "$log" | head -1 || true
+  (cd "$ROOT/$dir" && "$WRANGLER" deploy -c "$cfg" --secrets-file "$sec" "${vars[@]}" 2>&1 | tee "$log" >&2)
+  if [ -n "$dom" ]; then echo "https://$dom"; else grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' "$log" | head -1 || true; fi
 }
+
+step "Worker configs"
+for ex in "$ROOT"/service/wrangler.toml.example "$ROOT"/proxy/wrangler.*.toml.example; do
+  cfg=${ex%.example}
+  if [ -f "$cfg" ]; then echo "   ${cfg#"$ROOT"/}"
+  else cp "$ex" "$cfg" && echo "   ${cfg#"$ROOT"/} (new, from the .example: add domains there)"; fi
+done
 
 step "install and check"
 pnpm install --frozen-lockfile >/dev/null
@@ -117,19 +134,19 @@ fi
 
 step "report service"
 secrets "$TMP/service.json" 'COINGECKO_API_KEY|SOLANA_RPC_URL|RPC_URL_[0-9]+'
-SERVICE_URL=$(deploy service wrangler.toml "$TMP/service.json" --var "ALLOWED_ORIGINS:$ORIGINS")
+SERVICE_URL=$(deploy service wrangler.toml "$TMP/service.json")
 API_URL=${API_URL:-$SERVICE_URL}
 
 step "CoinGecko proxy"
 secrets "$TMP/cg.json" 'COINGECKO_API_KEY|PROXY_TOKEN'
-CG_URL=$(deploy proxy wrangler.coingecko.toml "$TMP/cg.json" --var "ALLOWED_ORIGINS:$ORIGINS")
+CG_URL=$(deploy proxy wrangler.coingecko.toml "$TMP/cg.json")
 
 step "position-index proxy"
 secrets "$TMP/proxy.json" 'PROXY_TOKEN'
-POS_URL=$(deploy proxy wrangler.positions.toml "$TMP/proxy.json" --var "ALLOWED_ORIGINS:$ORIGINS")
+POS_URL=$(deploy proxy wrangler.positions.toml "$TMP/proxy.json")
 
 step "tax API"
-TAX_URL=$(deploy proxy wrangler.tax.toml "$TMP/proxy.json" --var "ALLOWED_ORIGINS:$ORIGINS")
+TAX_URL=$(deploy proxy wrangler.tax.toml "$TMP/proxy.json")
 
 step "web page (Pages: $PAGES_PROJECT)"
 mkdir -p "$TMP/web" && cp -R "$ROOT/web/." "$TMP/web/"
@@ -150,8 +167,5 @@ CoinGecko proxy  $CG_URL/api/v3
 positions proxy  $POS_URL
 tax API          $TAX_URL
 web page         https://$PAGES_PROJECT.pages.dev   (API: $API_URL)
-allowed origins  $ORIGINS
-
-Edge caching on the proxies needs a custom domain (Worker → Settings → Domains & Routes).
+allowed origins  ${ORIGINS:-as in the configs (ALLOWED_ORIGINS)}
 EOF
-if [ -z "$DRY" ] && ! git diff --quiet service/wrangler.toml; then echo "Commit service/wrangler.toml: it now holds the KV ids."; fi

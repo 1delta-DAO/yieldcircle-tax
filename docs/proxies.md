@@ -4,11 +4,17 @@ Three small Cloudflare Workers in `proxy/`, each deployed on its own. Each one p
 public endpoint in front of a service the app needs, so a browser or phone never holds a
 key and never calls the upstream directly.
 
-| Worker | Config | Upstream | Local port |
-|---|---|---|---|
-| CoinGecko proxy | `wrangler.coingecko.toml` | CoinGecko API (key added by the Worker) | 8790 |
-| Position-index proxy | `wrangler.positions.toml` | 1delta position index, Solana and EVM | 8791 |
-| Tax API | `wrangler.tax.toml` | the report Worker in `service/`, through a service binding | 8792 |
+| Worker | Production URL | Config | Upstream | Local port |
+|---|---|---|---|---|
+| CoinGecko proxy | `https://coingecko-proxy.yieldcircle.io/api/v3` | `wrangler.coingecko.toml` | CoinGecko API (key added by the Worker) | 8790 |
+| Position-index proxy | `https://positions-proxy.yieldcircle.io` | `wrangler.positions.toml` | 1delta position index, Solana and EVM | 8791 |
+| Tax API | `https://tax-api.yieldcircle.io` | `wrangler.tax.toml` | the report Worker in `service/`, through a service binding | 8792 |
+
+The configs are gitignored (they hold this account's domains); the repo has
+`wrangler.*.toml.example`, which `scripts/deploy.sh` copies on its first run. Each config declares its domain (`routes = [{ pattern = "…", custom_domain = true }]`), so a
+deploy keeps it attached. `workers.dev` and preview URLs are off: there, the edge cache would
+not apply. Browsers are let in from `https://yieldcircle.io` and the Pages test page
+`https://yieldcircle-tax-web.pages.dev` (`ALLOWED_ORIGINS`).
 
 ## Access
 
@@ -27,7 +33,8 @@ All three use the same rules ([proxy/src/shared.ts](../proxy/src/shared.ts)):
 
 `GET /api/v3/<path>?…` is forwarded to `COINGECKO_BASE_URL/<path>?…`. The Worker adds
 `COINGECKO_API_KEY` as a header and drops any key sent by the caller. Any CoinGecko client
-can use the proxy by setting `COINGECKO_BASE_URL=https://<worker>/api/v3`, with no key.
+can use the proxy by setting `COINGECKO_BASE_URL=https://coingecko-proxy.yieldcircle.io/api/v3`,
+with no key.
 
 Only the read-only paths listed in `ROUTES` in [proxy/src/coingecko.ts](../proxy/src/coingecko.ts)
 are forwarded. Anything else, including `/key` (the plan's usage), returns 404. Each path
@@ -74,10 +81,10 @@ ingest, sync and internal routes return 404.
 [Tax rules](tax-rules.md).
 
 ```sh
-curl -X POST https://<tax-worker>/tax -H 'content-type: application/json' \
+curl -X POST https://tax-api.yieldcircle.io/tax -H 'content-type: application/json' \
   -d '{"wallets":["<address>"],"year":2026,"jurisdiction":"de"}'
 # → {"id":"…","jurisdiction":"de","currency":"EUR"}
-curl 'https://<tax-worker>/tax/<id>?jurisdiction=de&entity=corporation&income=100000&hebesatz=490'
+curl 'https://tax-api.yieldcircle.io/tax/<id>?jurisdiction=de&entity=corporation&income=100000&hebesatz=490'
 ```
 
 The tax API reaches the report Worker through the `API` service binding and passes on the
@@ -115,5 +122,5 @@ Before deploying:
 - Set `ALLOWED_ORIGINS` in each config.
 - The `namespace_id` of each rate limit (1101, 1102, 1103) must not be used by another
   Worker on the account.
-- The edge cache (Cache API) works only on a custom domain; on `*.workers.dev` every
-  request goes to the upstream. Add a route or custom domain to each proxy to get caching.
+- A new domain goes in the config's `routes` (the gitignored file, not the `.example`); its
+  zone must be on the same Cloudflare account.
