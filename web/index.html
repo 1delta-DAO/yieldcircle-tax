@@ -121,7 +121,7 @@
         <div class="section-head">
           <div>
             <h3>Tax estimate</h3>
-            <p class="hint">What the year's lending income adds to your income tax. An estimate, not a return and not tax advice.</p>
+            <p class="hint">What the year's lending income adds to the tax of a person, a company or a fund. An estimate, not a return and not tax advice.</p>
           </div>
           <div class="seg jur" id="taxTabs" role="tablist">
             <button type="button" data-j="de" aria-pressed="true">Germany</button>
@@ -130,22 +130,30 @@
         </div>
         <form id="taxForm" class="taxform">
           <div>
+            <label for="taxEntity">Taxpayer</label>
+            <select id="taxEntity"><option value="individual">Individual</option><option value="corporation">Company</option><option value="fund">Fund</option></select>
+          </div>
+          <div data-ent="individual corporation">
             <label for="taxIncome" id="taxIncomeLabel">Other taxable income</label>
             <input id="taxIncome" type="number" min="0" step="100" inputmode="decimal" value="50000" />
           </div>
-          <div data-for="de">
+          <div data-for="de" data-ent="corporation" hidden>
+            <label for="taxHebesatz">Gewerbesteuer Hebesatz, %</label>
+            <input id="taxHebesatz" type="number" min="200" max="1000" step="5" inputmode="decimal" value="400" />
+          </div>
+          <div data-for="de" data-ent="individual">
             <label for="taxJoint">Assessment</label>
             <select id="taxJoint"><option value="0">Single</option><option value="1">Joint (splitting)</option></select>
           </div>
-          <div data-for="de">
+          <div data-for="de" data-ent="individual">
             <label for="taxChurch">Church tax</label>
             <select id="taxChurch"><option value="0">None</option><option value="8">8 % (BY, BW)</option><option value="9">9 %</option></select>
           </div>
-          <div data-for="de">
+          <div data-for="de" data-ent="individual">
             <label for="taxOther22">Other § 22 Nr. 3 income</label>
             <input id="taxOther22" type="number" min="0" step="10" inputmode="decimal" value="0" />
           </div>
-          <div data-for="us" hidden>
+          <div data-for="us" data-ent="individual" hidden>
             <label for="taxStatus">Filing status</label>
             <select id="taxStatus"><option value="single">Single</option><option value="mfj">Married filing jointly</option></select>
           </div>
@@ -155,7 +163,7 @@
         <div id="taxOut"></div>
         <div class="consult" id="consult" hidden>
           <div>
-            <h3>Report for your tax consultant</h3>
+            <h3 id="consultTitle">Report for your tax consultant</h3>
             <p class="hint">Every position with its numbers, its transactions, the rule applied and what your consultant should check. Opens as a page you can print or save as PDF.</p>
           </div>
           <a id="consultLink" class="btn-pri" target="_blank" rel="noopener">Open the report</a>

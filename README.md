@@ -84,7 +84,9 @@ defaults; `pnpm dev` is the same server without the prompt.
 Enter one or more addresses, a year and a currency, and get the report: summary, positions,
 the ledger with its flags, the not-covered list with explorer links, the CSV downloads, and
 a tax estimate for Germany (report in EUR) or the US (report in USD): enter your other
-taxable income and it shows the extra tax, line by line, with its assumptions.
+taxable income and it shows the extra tax, line by line, with its assumptions. Pick
+**Company** or **Fund** as the taxpayer for the corporate or fund view: accrual basis,
+interest paid deducted, corporate tax (or none at fund level and what passes to investors).
 `pnpm dev` runs the same API as the Worker on this machine, with the keys from `.env`. The
 page is in `web/` (plain HTML, CSS and JS) and the Worker serves it too; `?api=<url>` points
 it at another deployment.

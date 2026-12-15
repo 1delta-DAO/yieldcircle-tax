@@ -4,13 +4,14 @@ import { chainIdOf, yearBounds } from './util.js'
 /**
  * What one page of each index can hold, and whether it can be split.
  *
- * - Solana (`sol-positions`): newest 500, filters `since` (exclusive), `kinds`, `protocols`;
- *   only the last 365 days.
+ * - Solana (`sol-positions`): newest 500, filters `since` (exclusive), `until` (exclusive),
+ *   `kinds`, `protocols`. One wallet's ledger is served whole (pos-indexer, no 365-day window
+ *   since 2026-12); it reaches back to `historyFrom`, where the program backfill starts.
  * - EVM (`positions`): newest 1000, filter `chainId` only (checked 2026-12-11).
  */
 export const INDEX = {
-  solana: { cap: 500, windowDays: 365 },
-  evm: { cap: 1000, windowDays: null as number | null },
+  solana: { cap: 500, historyFrom: '2025-01-01T00:00:00.000Z' as string | null },
+  evm: { cap: 1000, historyFrom: null as string | null },
 } as const
 
 /** The kinds the index books, asked for one by one when a page is capped. */
@@ -24,7 +25,7 @@ export function protocolKeyOf(lenderKey: string): string {
   return lenderKey
 }
 
-/** As far back as `since` reaches: the index itself limits it to its window. */
+/** As far back as `since` reaches: the index serves what its ledger holds. */
 export const PRIOR_SINCE = '2015-01-01T00:00:00.000Z'
 
 export const eventKey = (e: Pick<IndexEvent, 'chain' | 'txHash' | 'logIndex' | 'seq'>) =>
@@ -36,6 +37,11 @@ export interface YearEvents {
   prior: IndexEvent[]
   /** false when a page was capped, so the oldest of `prior` may be missing: then `prior` is not to be used */
   priorComplete: boolean
+  /**
+   * The year is over: `later` holds rows after it (the newest page, so not every one). A position
+   * that moves after the year was still open when it ended. null while the year runs.
+   */
+  later: IndexEvent[] | null
   truncated: Truncation[]
 }
 
@@ -55,17 +61,21 @@ export async function yearEvents(
 ): Promise<YearEvents> {
   const { cap } = INDEX[family]
   const { fromIso, toIso } = yearBounds(year)
-  // everything the index has before the year too (it serves what its window allows): positions
-  // carried into the year need their opening balance. `since` is exclusive.
+  // everything the index has before the year too: positions carried into the year need their
+  // opening balance. `since` is exclusive. A past year's pages start at its end (`until`,
+  // exclusive), so the years after it do not fill them.
   const since = PRIOR_SINCE
+  const until = Date.parse(toIso) <= now.getTime() ? toIso : undefined
   const seen = new Map<string, IndexEvent>()
   const before = new Map<string, IndexEvent>()
+  const after = new Map<string, IndexEvent>()
   const truncated: Truncation[] = []
   let priorComplete = true
   const add = (page: IndexEvent[]) => {
     for (const e of page)
       if (e.blockTs >= fromIso && e.blockTs < toIso) seen.set(eventKey(e), e)
       else if (e.blockTs < fromIso) before.set(eventKey(e), e)
+      else after.set(eventKey(e), e)
   }
   /** a page whose oldest row is already before the year cannot be hiding any of the year's rows */
   const yearComplete = (page: IndexEvent[]) => page.length < cap || page.some((e) => e.blockTs < fromIso)
@@ -76,7 +86,7 @@ export async function yearEvents(
     return ok
   }
   const ask = (q: Omit<EventsQuery, 'limit'>) =>
-    f.events(wallet, family, { limit: cap, ...(family === 'solana' ? { since } : {}), ...q })
+    f.events(wallet, family, { limit: cap, ...(family === 'solana' ? { since, ...(until ? { until } : {}) } : {}), ...q })
 
   const all = await ask({})
   add(all)
@@ -110,18 +120,20 @@ export async function yearEvents(
     }
   }
 
-  const windowDays = INDEX[family].windowDays
-  if (windowDays !== null && Date.parse(fromIso) < now.getTime() - windowDays * 86400_000)
+  // the pages of a past year stop at its end: one more page says which positions moved after it
+  if (until) add(await f.events(wallet, family, { limit: cap, since: new Date(Date.parse(toIso) - 1).toISOString() }))
+
+  const historyFrom = INDEX[family].historyFrom
+  if (historyFrom !== null && fromIso < historyFrom)
     truncated.push({
       wallet,
-      reason: `the Solana index serves the last ${windowDays} days: history before ${new Date(
-        now.getTime() - windowDays * 86400_000,
-      ).toISOString().slice(0, 10)} is missing`,
+      reason: `the Solana index's history starts on ${historyFrom.slice(0, 10)}: anything before it is missing`,
     })
 
   const events = [...seen.values()].sort(compareEvents)
   const prior = [...before.values()].sort(compareEvents)
-  return { events, prior, priorComplete, truncated }
+  const later = Date.parse(toIso) <= now.getTime() ? [...after.values()].sort(compareEvents) : null
+  return { events, prior, priorComplete, later, truncated }
 }
 
 export function compareEvents(a: IndexEvent, b: IndexEvent) {

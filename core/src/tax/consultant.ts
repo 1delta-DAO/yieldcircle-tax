@@ -28,6 +28,11 @@ const OUTCOME: Record<PositionRuling['outcome'], string> = {
   review: 'To review',
 }
 const COUNTRY = { de: 'Germany', us: 'United States (federal)' }
+const WHO: Record<TaxEstimate['entity'], { de: string; us: string }> = {
+  individual: { de: '', us: '' },
+  corporation: { de: 'company (Kapitalgesellschaft)', us: 'C corporation' },
+  fund: { de: 'investment fund (InvStG)', us: 'fund (partnership)' },
+}
 
 const CSS = `
 *{box-sizing:border-box}
@@ -44,11 +49,11 @@ a{color:#0b6f8c}
 .brand span:last-child{color:#5d6670;letter-spacing:.04em;text-transform:none;font-weight:400}
 .meta{color:#5d6670;margin-top:4px}
 .owed{display:grid;grid-template-columns:1.3fr 1fr 1fr 1fr;gap:0;border:1px solid #c9d3da;border-radius:10px;margin-top:18px;overflow:hidden}
-.owed div{padding:14px 16px;border-left:1px solid #c9d3da}
-.owed div:first-child{border-left:0;background:#e9f7fa}
+.owed>div{padding:14px 16px;border-left:1px solid #c9d3da}
+.owed>div:first-child{border-left:0;background:#e9f7fa}
 .owed .k{font-size:10.5px;letter-spacing:.07em;text-transform:uppercase;font-weight:600;color:#5d6670}
 .owed .v{font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace;font-size:17px;font-weight:500;margin-top:4px;white-space:nowrap}
-.owed div:first-child .v{font-size:24px;color:#075a73}
+.owed>div:first-child .v{font-size:24px;color:#075a73}
 .owed .s{font-size:11.5px;color:#5d6670;margin-top:2px}
 .note{border-left:3px solid #c9d3da;padding:2px 0 2px 12px;color:#3c444c;margin:10px 0}
 ol.steps{margin:0;padding-left:20px}
@@ -103,8 +108,18 @@ export function consultantReport(report: Report & { explorers?: Record<string, s
   const explorers = report.explorers ?? {}
   const byRef = new Map(report.positions.map((p) => [positionRef(p), p]))
   const pr = e.profile
+  const entity = e.entity ?? 'individual'
+  const who = WHO[entity][e.jurisdiction]
+  const title = `${COUNTRY[e.jurisdiction]}${who ? `, ${who}` : ''}`
   const assumed =
-    e.jurisdiction === 'de'
+    entity === 'corporation'
+      ? [
+          `Other taxable profit of the year: ${money(pr.otherIncome, cur)}`,
+          ...(e.jurisdiction === 'de' ? [`Gewerbesteuer Hebesatz: ${pr.hebesatz ?? 400} %`] : []),
+        ]
+      : entity === 'fund'
+        ? [e.jurisdiction === 'de' ? 'An Investmentfonds under the InvStG, with no German-source income' : 'A partnership for US tax, not publicly traded']
+        : e.jurisdiction === 'de'
       ? [
           `Other taxable income (zvE): ${money(pr.otherIncome, cur)}`,
           `Assessment: ${pr.joint ? 'joint (Zusammenveranlagung)' : 'single'}`,
@@ -119,17 +134,46 @@ export function consultantReport(report: Report & { explorers?: Record<string, s
   const review = e.positions.filter((p) => p.outcome === 'review')
   if (review.length) open.push(`<b>${review.length} position${review.length === 1 ? '' : 's'} to review</b> (${esc(review.map((p) => `${p.venue} ${p.symbol}`).join(', '))}): not counted; see each below.`)
   if (e.totals.disposals) open.push(`<b>Disposals with proceeds of ${money(e.totals.disposals, cur)}.</b> The gain or loss needs acquisition dates and cost, which this report does not have.`)
-  if (e.totals.interestPaid) open.push(`<b>Interest paid of ${money(e.totals.interestPaid, cur)}.</b> Not deducted: depends on what the borrowed funds were used for.`)
+  if (e.totals.interestPaid)
+    open.push(
+      entity === 'corporation'
+        ? `<b>Interest paid of ${money(e.totals.interestPaid, cur)}.</b> Deducted as a business expense (${money(e.totals.deducted, cur)} with a price); check the interest limitation rules against all of the company's debt.`
+        : entity === 'fund'
+          ? `<b>Interest paid of ${money(e.totals.interestPaid, cur)}.</b> ${e.jurisdiction === 'us' ? 'Allocated to the partners: investment interest or trade expense depends on whether the fund is an investor or a trader.' : 'Lowers the fund\'s result; check the borrowing against the fund\'s leverage limits.'}`
+          : `<b>Interest paid of ${money(e.totals.interestPaid, cur)}.</b> Not deducted: depends on what the borrowed funds were used for.`,
+    )
+  if (e.totals.accruedOpen)
+    open.push(
+      `<b>${e.totals.accruedOpen} position${e.totals.accruedOpen === 1 ? '' : 's'} open at the year's end.</b> Interest accrued by 31 December is not in the figures: book it from the protocols' year-end balances.`,
+    )
   if (e.totals.unpriced) open.push(`<b>${e.totals.unpriced} income item(s) without a price.</b> Not counted; need a value from another source.`)
   const data = report.truncated.map((t) => esc(t.reason))
 
   const singles = e.items.filter((i) => !i.ref)
   const owedNote =
-    e.tax > 0
-      ? `additional income tax caused by this lending income`
-      : e.totals.income > 0
-        ? 'the lending income is not taxed (see the calculation)'
-        : 'no lending income counted'
+    entity === 'fund'
+      ? 'the fund pays none: the income passes to its investors'
+      : e.tax > 0
+        ? `additional ${entity === 'corporation' ? 'corporate' : 'income'} tax caused by this lending income`
+        : e.tax < 0
+          ? 'tax saved: the interest paid exceeds the income'
+          : e.totals.income > 0
+            ? 'the lending income is not taxed (see the calculation)'
+            : 'no lending income counted'
+  const forWhom =
+    entity === 'corporation' ? "For the company's tax adviser" : entity === 'fund' ? "For the fund's tax adviser and administrator" : "For the holder's tax consultant"
+  const intro =
+    entity === 'corporation'
+      ? 'An estimate of the corporate tax the lending result of these wallets adds to the other profit stated below, on the accrual basis, with interest paid deducted.'
+      : entity === 'fund'
+        ? 'An estimate of the tax on the lending result of these wallets at fund level, on the accrual basis, and of what passes to the investors.'
+        : 'An estimate of the income tax the lending income of these wallets adds, on top of the other income stated below.'
+  const investorTable = e.investors?.length
+    ? `<h2>What passes to the investors</h2>
+<table><thead><tr><th>Item</th><th class="r">Amount</th><th>Treatment</th></tr></thead><tbody>${e.investors
+        .map((l) => `<tr><td>${esc(l.label)}</td><td class="r">${money(l.amount, cur)}</td><td>${esc(l.note)}</td></tr>`)
+        .join('')}</tbody></table>`
+    : ''
 
   const positions = e.positions
     .map((p) => {
@@ -149,26 +193,36 @@ export function consultantReport(report: Report & { explorers?: Record<string, s
 
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lending tax report ${e.year} · ${esc(COUNTRY[e.jurisdiction])}</title><style>${CSS}</style></head>
+<title>Lending tax report ${e.year} · ${esc(title)}</title><style>${CSS}</style></head>
 <body><div class="page">
 <button class="print" onclick="print()">Print or save as PDF</button>
 <div class="brand"><span>YieldCircle · Tax Records</span><span>Generated ${esc(report.generatedAt.slice(0, 10))}</span></div>
-<h1>DeFi lending: tax report ${e.year}, ${esc(COUNTRY[e.jurisdiction])}</h1>
-<div class="meta">For the holder's tax consultant. Wallet${report.wallets.length === 1 ? '' : 's'}: <span class="mono">${report.wallets.map(esc).join(', ')}</span></div>
+<h1>DeFi lending: tax report ${e.year}, ${esc(title)}</h1>
+<div class="meta">${forWhom}. Wallet${report.wallets.length === 1 ? '' : 's'}: <span class="mono">${report.wallets.map(esc).join(', ')}</span></div>
 
 <div class="owed">
-  <div><div class="k">Estimated tax owed</div><div class="v">${money(e.tax, cur)}</div><div class="s">${owedNote}</div></div>
+  <div><div class="k">${entity === 'fund' ? 'Tax at fund level' : 'Estimated tax owed'}</div><div class="v">${money(e.tax, cur)}</div><div class="s">${owedNote}</div></div>
   <div><div class="k">Lending income</div><div class="v">${money(e.totals.income, cur)}</div><div class="s">counted in ${e.year}</div></div>
-  <div><div class="k">Taxable</div><div class="v">${money(e.taxableIncome, cur)}</div><div class="s">after any exemption limit</div></div>
-  <div><div class="k">Marginal rate</div><div class="v">${pct(e.marginalRate)}</div><div class="s">on the next unit of income</div></div>
+  ${
+    entity === 'individual'
+      ? `<div><div class="k">Taxable</div><div class="v">${money(e.taxableIncome, cur)}</div><div class="s">after any exemption limit</div></div>`
+      : `<div><div class="k">Net of interest paid</div><div class="v">${money(e.result?.net ?? null, cur)}</div><div class="s">${entity === 'fund' ? 'the lending result' : `${money(e.taxableIncome, cur)} taxable`}</div></div>`
+  }
+  ${
+    entity === 'fund'
+      ? `<div><div class="k">After fund tax</div><div class="v">${money(e.result?.afterTax ?? null, cur)}</div><div class="s">passed to the investors</div></div>`
+      : `<div><div class="k">Marginal rate</div><div class="v">${pct(e.marginalRate)}</div><div class="s">on the next unit of income</div></div>`
+  }
 </div>
-<p class="note">An estimate of the income tax the lending income of these wallets adds, on top of the other income stated below. It is not a tax return and not tax advice. It covers lending positions in the markets YieldCircle indexes, not everything the wallets did.</p>
+<p class="note">${intro} It is not a tax return and not tax advice. It covers lending positions in the markets YieldCircle indexes, not everything the wallets did.</p>
 
 <h2>How the figure comes about</h2>
 <ol class="steps">${e.steps.map((s) => `<li>${esc(s.text)}</li>`).join('')}</ol>
 <table style="max-width:460px"><tbody>${e.lines.map((l) => `<tr><td>${esc(l.label)}</td><td class="r">${money(l.amount, cur)}</td></tr>`).join('')}</tbody>
 <tfoot><tr><td>Estimated tax owed</td><td class="r">${money(e.tax, cur)}</td></tr></tfoot></table>
-<p class="muted">Stated by the holder, not checked: ${assumed.map(esc).join(' · ')}.</p>
+<p class="muted">Stated by ${entity === 'individual' ? 'the holder' : 'the client'}, not checked: ${assumed.map(esc).join(' · ')}.</p>
+
+${investorTable}
 
 <h2>For the consultant to settle</h2>
 ${open.length ? `<ul>${open.map((o) => `<li>${o}</li>`).join('')}</ul>` : '<p>Nothing open.</p>'}

@@ -110,6 +110,7 @@ export async function buildReport(
   const truncated: Truncation[] = []
   const allEvents: { wallet: string; e: IndexEvent }[] = []
   const priorEvents: { wallet: string; e: IndexEvent }[] = []
+  let laterEvents: { wallet: string; e: IndexEvent }[] | null = null
   const open = new Map<string, OpenPosition[] | null>()
   const metaCache = new Map<string, Promise<{ symbol: string; decimals: number } | null>>()
   const tokenMeta = (chain: Chain, asset: string) => {
@@ -127,6 +128,7 @@ export async function buildReport(
     if (ye.priorComplete) for (const e of ye.prior) priorEvents.push({ wallet, e })
     else if (ye.prior.length)
       truncated.push({ wallet, reason: `history before ${year} could not all be read: positions carried into ${year} are not given an opening balance` })
+    if (ye.later) for (const e of ye.later) (laterEvents ??= []).push({ wallet, e })
     open.set(wallet, await f.openPositions(wallet, family).catch(() => null))
     progress(`events ${wi + 1}/${wallets.length}`, 1, 1)
 
@@ -213,7 +215,8 @@ export async function buildReport(
       wallet: '',
       reason: 'Index-only report: chain reads are off, so network fees, Jito tips, rent, loop swaps and the coverage check are not included.',
     })
-  const positions = summarizePositions(allEvents, rows, open, priorEvents)
+  const yearOver = Date.parse(`${year + 1}-01-01T00:00:00Z`) <= (opts.now ?? new Date()).getTime()
+  const positions = summarizePositions(allEvents, rows, open, priorEvents, yearOver ? (laterEvents ?? []) : null)
   // interest from incomplete history is wrong, not approximate: drop it where the index was capped
   for (const p of positions) {
     const protocol = protocolKeyOf(p.lenderKey)
@@ -458,18 +461,24 @@ const OUT_KINDS = new Set(['withdraw', 'repay', 'liquidated', 'redeemed'])
  * `prior` is the index's history from before the year. A round still running when the year began
  * carries its balance in as `opening`, and its interest is out − in − opening over its whole life,
  * counted in the year it closes. Rounds that ended before the year are left out.
+ *
+ * `later` (a past year only: the rows after it, null while the year runs) sets the status at the
+ * year's end instead of today's: a round emptied by then is closed; one still holding a balance is
+ * open when it is held today or moves after the year, else the records disagree (unknown).
  */
 export function summarizePositions(
   events: { wallet: string; e: IndexEvent }[],
   rows: Row[],
   open: Map<string, OpenPosition[] | null>,
   prior: { wallet: string; e: IndexEvent }[] = [],
+  later: { wallet: string; e: IndexEvent }[] | null = null,
 ): PositionSummary[] {
   const valueOf = new Map<string, number | null>()
   for (const r of rows) valueOf.set(`${r.chain}|${r.tx}|${r.logIndex}|${r.seq}|${r.wallet}`, r.value)
   const inYear = new Set(events.map(({ e }) => e))
   const keyOf = ({ wallet, e }: { wallet: string; e: IndexEvent }) => `${wallet}|${e.chain}|${e.marketUid}|${e.posId}|${e.side}`
   const active = new Set(events.map(keyOf))
+  const movesLater = new Set((later ?? []).map(keyOf))
   // only the history of positions that have events in the year; both lists are in time order, prior first
   const all = [...prior.filter((x) => active.has(keyOf(x))), ...events]
   const groups = groupBy(all, keyOf)
@@ -532,13 +541,21 @@ export function summarizePositions(
     for (const [i, r] of kept.entries()) {
       const l = life.get(r)!
       const last = r === rounds[rounds.length - 1]
+      const heldNow = held?.some((p) => p.marketUid === e0.marketUid && p.posId === e0.posId && p.side === e0.side)
       let status: PositionSummary['status'] = !last
         ? 'closed'
-        : !held
-          ? 'unknown'
-          : held.some((p) => p.marketUid === e0.marketUid && p.posId === e0.posId && p.side === e0.side)
-            ? 'open'
-            : 'closed'
+        : later
+          ? // a past year: as it stood on 31 December
+            l.outRaw >= l.inRaw || r.liquidated
+            ? 'closed'
+            : heldNow || movesLater.has(keyOf(g[0]!))
+              ? 'open'
+              : 'unknown'
+          : !held
+            ? 'unknown'
+            : heldNow
+              ? 'open'
+              : 'closed'
       // the index does not hold it, yet less came out than went in: the records disagree
       if (status === 'closed' && l.outRaw < l.inRaw && !r.liquidated) status = 'unknown'
       const startsWithInflow = IN_KINDS.has(r.evs[0]!.kind)

@@ -175,6 +175,8 @@ export interface Truncation {
 export interface EventsQuery {
   limit: number
   since?: string
+  /** Solana only: rows before this time (exclusive) */
+  until?: string
   kinds?: string[]
   protocols?: string[]
   /** EVM only: one chain */

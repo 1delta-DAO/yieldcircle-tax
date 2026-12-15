@@ -3,7 +3,7 @@ import { protocolKeyOf, yearEvents } from '../src/events.js'
 import type { EventsQuery, Family, IndexEvent } from '../src/types.js'
 import { W, ev } from './helpers.js'
 
-/** A fake index over a fixed event list that honours limit, since, kinds, protocols and chain like the real one. */
+/** A fake index over a fixed event list that honours limit, since, until, kinds, protocols and chain like the real one. */
 function fakeIndex(all: IndexEvent[]) {
   const calls: EventsQuery[] = []
   return {
@@ -12,6 +12,7 @@ function fakeIndex(all: IndexEvent[]) {
       calls.push(q)
       return all
         .filter((e) => !q.since || e.blockTs > q.since)
+        .filter((e) => !q.until || e.blockTs < q.until)
         .filter((e) => !q.kinds || q.kinds.includes(e.kind))
         .filter((e) => !q.protocols || q.protocols.includes(protocolKeyOf(e.lenderKey)))
         .filter((e) => !q.chain || e.chain === q.chain)
@@ -37,6 +38,7 @@ describe('yearEvents', () => {
     expect(idx.calls).toHaveLength(1)
     // as far back as the index serves: positions carried into the year need their history
     expect(idx.calls[0]!.since).toBe('2015-01-01T00:00:00.000Z')
+    expect(idx.calls[0]!.until).toBeUndefined() // the year is not over
   })
 
   it('splits a capped page by kind, and dedupes', async () => {
@@ -90,9 +92,31 @@ describe('yearEvents', () => {
     expect(r.truncated.map((t) => t.chain)).toEqual(['eip155:8453']) // …and says so
   })
 
-  it('says when the year reaches past the Solana index window', async () => {
-    const r = await yearEvents(W, 'solana', 2025, fakeIndex([]), NOW)
-    expect(r.truncated[0]!.reason).toMatch(/last 365 days/)
+  it('reads a past year from its end, so the years after it do not crowd its pages', async () => {
+    // 2026 alone would fill a page; 2025 has 20 rows and 5 before it
+    const all = [
+      ...many(5, { kind: 'deposit', lenderKey: 'KAMINO_a' }, Date.UTC(2024, 11, 1)),
+      ...many(20, { kind: 'withdraw', lenderKey: 'KAMINO_a' }, Date.UTC(2025, 5, 1)),
+      ...many(600, { kind: 'deposit', lenderKey: 'KAMINO_a' }),
+    ]
+    const idx = fakeIndex(all)
+    const r = await yearEvents(W, 'solana', 2025, idx, NOW)
+    expect(idx.calls).toHaveLength(2)
+    expect(idx.calls[0]!.until).toBe('2026-01-01T00:00:00.000Z')
+    expect(r.events).toHaveLength(20)
+    expect(r.prior).toHaveLength(5)
+    expect(r.priorComplete).toBe(true)
+    expect(r.truncated).toEqual([])
+    // one page after the year: which positions still moved once it ended
+    expect(idx.calls[1]!.since).toBe('2025-12-31T23:59:59.999Z')
+    expect(r.later).toHaveLength(500)
+    expect((await yearEvents(W, 'solana', 2026, fakeIndex(all), NOW)).later).toBeNull()
+  })
+
+  it('says when the year starts before the Solana index history', async () => {
+    const r = await yearEvents(W, 'solana', 2024, fakeIndex([]), NOW)
+    expect(r.truncated[0]!.reason).toMatch(/history starts on 2025-01-01/)
+    expect((await yearEvents(W, 'solana', 2025, fakeIndex([]), NOW)).truncated).toEqual([])
   })
 
   it('does not offer a history before the year that a capped page may have cut', async () => {

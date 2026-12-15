@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { Report } from '../src/report.js'
 import { consultantReport } from '../src/tax/consultant.js'
-import { estimateTax, positionRulings, profileFromQuery, taxEstimateError, taxItems } from '../src/tax/estimate.js'
-import { allRules } from '../src/tax/rules.js'
-import { deIncomeTax, deIncomeTaxJoint, deSoli, usIncomeTax } from '../src/tax/rates.js'
+import { estimateTax, positionRulings, profileFromQuery, taxEstimateError, taxItems, yearShare, type TaxProfile } from '../src/tax/estimate.js'
+import { allRules, type Book } from '../src/tax/rules.js'
+import { deCorpTax, deIncomeTax, deIncomeTaxJoint, deSoli, usCorpTax, usIncomeTax } from '../src/tax/rates.js'
 import type { PositionSummary, Row } from '../src/types.js'
 
 describe('German tariff (§ 32a EStG)', () => {
@@ -279,5 +279,148 @@ describe('positions carried into the year', () => {
     expect(p).toMatchObject({ outcome: 'income', counted: true })
     expect(p!.facts[0]).toBe('Held on 1 January 2026: 6,000 PYUSD, deposited from 2025-12-18')
     expect(p!.facts.join(' ')).toMatch(/− 6,000 PYUSD held on 1 January = 48\.659337 PYUSD/)
+  })
+})
+
+describe('corporate rates', () => {
+  it('charges Körperschaftsteuer, Soli on it and Gewerbesteuer at the Hebesatz', () => {
+    const t = deCorpTax(100000, 2026, 400)
+    expect(t.kst).toBe(15000)
+    expect(t.soli).toBe(825)
+    expect(t.gewst).toBe(14000)
+    // Gewerbeertrag rounded down to full € 100; a loss owes nothing
+    expect(deCorpTax(1099, 2026, 400).gewst).toBe(Math.round(1000 * 0.035 * 4 * 100) / 100)
+    expect(deCorpTax(-5000, 2026, 400)).toEqual({ kst: 0, soli: 0, gewst: 0 })
+  })
+  it('adds back a quarter of interest paid above € 200,000 for Gewerbesteuer only', () => {
+    const t = deCorpTax(100000, 2026, 400, 600000)
+    expect(t.kst).toBe(15000)
+    expect(t.gewst).toBe(Math.round(200000 * 0.035 * 4 * 100) / 100)
+  })
+  it('charges a US C corporation a flat 21 %', () => {
+    expect(usCorpTax(1000000, 2026)).toBe(210000)
+    expect(usCorpTax(-1, 2026)).toBe(0)
+  })
+})
+
+describe('companies and funds', () => {
+  const corpDe: TaxProfile = { jurisdiction: 'de', entity: 'corporation', otherIncome: 100000, hebesatz: 400 }
+  // a vault closed with interest, a loan repaid, a position still open
+  const r = (o: Partial<Report> = {}) =>
+    report({
+      positions: [
+        pos({}),
+        pos({ side: 'borrow', position: 'b', in: { amount: '1000', value: 900 }, out: { amount: '1050', value: 945 }, interest: '50' }),
+        pos({ position: 'p2', status: 'open', interest: null }),
+      ],
+      ...o,
+    })
+
+  it('taxes a German company on the lending profit, interest paid deducted, with no Freigrenze', () => {
+    const e = estimateTax(r(), corpDe)
+    expect(e.entity).toBe('corporation')
+    expect(e.totals.income).toBe(270)
+    expect(e.totals.deducted).toBe(45)
+    expect(e.taxableIncome).toBe(225)
+    const before = deCorpTax(100000, 2026, 400)
+    const after = deCorpTax(100225, 2026, 400, 45)
+    expect(e.tax).toBeCloseTo(after.kst + after.soli + after.gewst - (before.kst + before.soli + before.gewst), 2)
+    expect(e.marginalRate).toBeCloseTo(0.15 * 1.055 + 0.035 * 4, 2)
+    expect(e.result).toEqual({ net: 225, afterTax: Math.round((225 - e.tax) * 100) / 100 })
+    // € 255 of income: under the private Freigrenze, but a company has none
+    const small = report({ positions: [pos({ out: { amount: '10300', value: 10300 * 0.85 }, interest: '300' })] })
+    expect(estimateTax(small, corpDe).tax).toBeGreaterThan(60)
+  })
+
+  it('flags open positions: under accrual books their interest to 31 December belongs to the year', () => {
+    const e = estimateTax(r(), corpDe)
+    const open = e.positions.find((p) => p.status === 'open')!
+    expect(open.rules[0]).toBe('de-corp.accrual_open')
+    expect(e.totals.accruedOpen).toBe(1)
+    expect(e.steps.some((s) => s.rules.includes('de-corp.accrual_open'))).toBe(true)
+    // a person: open positions are simply not yet received
+    expect(estimateTax(r(), { jurisdiction: 'de', otherIncome: 50000 }).totals.accruedOpen).toBe(0)
+  })
+
+  it('apportions a carried-in position\'s interest by time under accrual books', () => {
+    const carried = report({
+      positions: [pos({ in: { amount: '0', value: 0 }, out: { amount: '10300', value: 9270 }, interest: '300', opening: { amount: '10000', since: '2025-07-01T00:00:00.000Z' } })],
+      rows: [row({ time: '2026-07-01T00:00:00.000Z' })],
+    })
+    const share = yearShare(carried.positions[0]!, carried.rows, 2026)
+    expect(share).toBeCloseTo(181 / 365, 4)
+    const [corp] = taxItems(carried, 'de', 'corporation')
+    expect(corp).toMatchObject({ kind: 'income', counted: true, value: Math.round(270 * share * 100) / 100 })
+    expect(corp!.lifetime).toMatchObject({ amount: '300', value: 270 })
+    const [ruling] = positionRulings(carried, 'de', undefined, 'corporation')
+    expect(ruling!.facts.join(' ')).toMatch(/49\.6 % of that time is in 2026/)
+    // a person counts it all on withdrawal
+    expect(taxItems(carried, 'de')[0]).toMatchObject({ value: 270 })
+  })
+
+  it('lets a company\'s lending profit fill a loss before any tax is due', () => {
+    const e = estimateTax(report({ currency: 'USD' }), { jurisdiction: 'us', entity: 'corporation', otherIncome: -1000 })
+    expect(e.tax).toBe(0)
+    expect(e.marginalRate).toBe(0)
+    const profit = estimateTax(report({ currency: 'USD' }), { jurisdiction: 'us', entity: 'corporation', otherIncome: 50000 })
+    expect(profit.tax).toBeCloseTo(0.21 * 270, 2)
+    expect(profit.marginalRate).toBe(0.21)
+  })
+
+  it('charges a fund nothing and passes its result to the investors', () => {
+    const us = estimateTax(r({ currency: 'USD' }), { jurisdiction: 'us', entity: 'fund', otherIncome: 0 })
+    expect(us.tax).toBe(0)
+    expect(us.investors.map((l) => [l.label, l.amount])).toEqual([
+      ['Lending income and rewards', 270],
+      ['Interest paid on loans', 45],
+      ['Disposal proceeds', 0],
+    ])
+    // it borrowed: tax-exempt partners face UBTI; foreign partners are always flagged
+    const named = us.steps.flatMap((s) => s.rules)
+    expect(named).toContain('us-fund.foreign_investors')
+    expect(named).toContain('us-fund.tax_exempt_investors')
+    const de = estimateTax(r(), { jurisdiction: 'de', entity: 'fund', otherIncome: 0 })
+    expect(de.tax).toBe(0)
+    expect(de.result).toEqual({ net: 225, afterTax: 225 })
+    expect(de.steps[2]!.rules).toEqual(['de-fund.entity_tax', 'de-fund.trade_tax'])
+  })
+
+  it('carries every rule it names, for every book', () => {
+    for (const [j, entity] of [['de', 'corporation'], ['us', 'corporation'], ['de', 'fund'], ['us', 'fund']] as const) {
+      const rep = r({
+        currency: j === 'de' ? 'EUR' : 'USD',
+        rows: [row({}), row({ type: 'claim', value: 5 }), row({ type: 'liquidation', value: 40 }), row({ type: 'swap_out', value: 10 })],
+      })
+      const e = estimateTax(rep, { jurisdiction: j, entity, otherIncome: 1000 })
+      const named = new Set([...e.steps.flatMap((s) => s.rules), ...e.positions.flatMap((p) => p.rules), ...e.items.flatMap((i) => i.rules)])
+      expect(new Set(e.rules.map((x) => x.id))).toEqual(named)
+      const html = consultantReport(rep, e)
+      expect(html).toContain('For the consultant')
+      if (entity === 'fund') expect(html).toContain('What passes to the investors')
+    }
+  })
+
+  it('has the shared rules in every book, and accrual rules in the company and fund books', () => {
+    const shared = allRules('de').map((x) => x.key).filter((k) => k !== 'received_on_withdrawal' && k !== 'open_position')
+    for (const b of ['de-corp', 'us-corp', 'de-fund', 'us-fund'] as Book[]) {
+      const keys = allRules(b).map((x) => x.key)
+      for (const k of [...shared, 'accrual', 'accrual_open', 'entity_tax'] as const) expect(keys, `${b}.${k}`).toContain(k)
+      for (const x of allRules(b)) expect(x.why.length > 20 && x.consultant.length > 20 && x.basis.length > 0).toBe(true)
+    }
+  })
+
+  it('reads the entity from the query', () => {
+    expect(profileFromQuery(new URLSearchParams('jurisdiction=de&entity=corporation&income=-5000&hebesatz=490'))).toEqual({
+      jurisdiction: 'de',
+      entity: 'corporation',
+      otherIncome: -5000,
+      hebesatz: 490,
+    })
+    expect(profileFromQuery(new URLSearchParams('jurisdiction=de&entity=corporation'))).toMatchObject({ hebesatz: 400 })
+    expect(profileFromQuery(new URLSearchParams('jurisdiction=de&entity=corporation&hebesatz=150'))).toMatch(/hebesatz/)
+    expect(profileFromQuery(new URLSearchParams('jurisdiction=us&entity=fund'))).toEqual({ jurisdiction: 'us', entity: 'fund', otherIncome: 0 })
+    expect(profileFromQuery(new URLSearchParams('jurisdiction=us&entity=trust'))).toMatch(/entity/)
+    // a person still may not state a negative income
+    expect(profileFromQuery(new URLSearchParams('jurisdiction=us&income=-1'))).toMatch(/non-negative/)
   })
 })

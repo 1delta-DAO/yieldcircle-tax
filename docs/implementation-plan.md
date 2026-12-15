@@ -52,8 +52,10 @@ Each of these changes what gets built, so they run first.
 3. **EVM route:** it does **not** take the same parameters. `positions.1delta.io/accounts/:a/events`
    takes `limit` (up to **1000**), `chainId` and `group` only: no `since`, `kinds` or
    `protocols`. M1 therefore splits EVM by `chainId`, and a chain that still returns 1000
-   is marked truncated. The Solana route only serves the last **365 days**, so a 2025
-   report on Solana is mostly truncated (and says so).
+   is marked truncated. The Solana route served only the last **365 days** until 2026-12;
+   it now serves one wallet's whole ledger and takes `until`, so a past year is read from
+   its end. The ledger reaches back to 2025-01-01 (pos-indexer tickets/0119); a year before
+   that is marked truncated.
 
 Also found: Solana now has **version 1 transactions**; `getTransaction` is asked with
 `maxSupportedTransactionVersion: 1`.

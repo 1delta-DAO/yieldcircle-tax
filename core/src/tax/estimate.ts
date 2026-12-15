@@ -1,9 +1,15 @@
 /**
  * A tax estimate for the lending side of a report: what the year's lending income adds to the
- * holder's income tax, for Germany or the United States. It is an estimate, not a return:
- * the report has no cost basis, no other income and no other deductions, so the caller states
- * the income the rest of the return already has, and gains on disposals are listed, not
- * computed. The rules and their sources: docs/tax-rules.md.
+ * holder's tax, for Germany or the United States, and for a person, a company or a fund. It is an
+ * estimate, not a return: the report has no cost basis, no other income and no other deductions,
+ * so the caller states the income the rest of the return already has, and gains on disposals are
+ * listed, not computed. The rules and their sources: docs/tax-rules.md.
+ *
+ * A person is taxed when interest is withdrawn (cash basis), with interest paid not deducted. A
+ * company and a fund keep accrual books: interest carried in from an earlier year is apportioned
+ * by time, and interest accrued in positions still open at the year's end is flagged. A company
+ * deducts interest paid and pays corporate tax; a fund (an investment fund in Germany, a
+ * partnership in the US) pays none on this income and passes it to its investors.
  */
 import type { Report } from '../report.js'
 import type { PositionSummary, Row } from '../types.js'
@@ -17,19 +23,39 @@ import {
   usIncomeTax,
   usMarginalRate,
   supportedTaxYears,
+  DE_HEBESATZ_DEFAULT,
+  DE_HEBESATZ_MIN,
+  deCorpTax,
+  usCorpTax,
+  US_CORP_RATE,
   type FilingStatus,
 } from './rates.js'
-import { ruleId, rulesFor, type RuleKey, type TaxRule } from './rules.js'
+import { bookOf, ruleId, rulesFor, type Book, type RuleKey, type TaxRule } from './rules.js'
 
 export type Jurisdiction = 'de' | 'us'
 
+/**
+ * Who is taxed:
+ * individual   a person (the default): DE income tax, US federal individual income tax
+ * corporation  DE Kapitalgesellschaft (GmbH, AG); US C corporation
+ * fund         DE Investmentfonds under the InvStG; US fund taxed as a partnership
+ */
+export type Entity = 'individual' | 'corporation' | 'fund'
+export const ENTITIES: Entity[] = ['individual', 'corporation', 'fund']
+
 export interface TaxProfile {
   jurisdiction: Jurisdiction
+  /** who is taxed; individual when not given */
+  entity?: Entity
   /**
-   * DE: zu versteuerndes Einkommen from everything else (EUR).
-   * US: taxable income from everything else, after deductions (USD).
+   * individual, DE: zu versteuerndes Einkommen from everything else (EUR).
+   * individual, US: taxable income from everything else, after deductions (USD).
+   * corporation: taxable profit from everything else; negative for a loss.
+   * fund: not used.
    */
   otherIncome: number
+  /** DE corporation: the municipality's Gewerbesteuer Hebesatz in %, at least 200 */
+  hebesatz?: number
   /** DE: joint assessment (Zusammenveranlagung, splitting) */
   joint?: boolean
   /** DE: church tax rate, 0, 0.08 (Bavaria, Baden-Württemberg) or 0.09 */
@@ -58,6 +84,11 @@ export interface TaxItem {
   rules: string[]
   /** the position it belongs to (`positionRef`), or null for a single event */
   ref: string | null
+  /**
+   * Accrual books only, for a position carried in from an earlier year: the interest over its
+   * whole life, and the share of it that falls in this year (amount and value above are that share).
+   */
+  lifetime?: { amount: string; value: number | null; share: number; since: string }
 }
 
 /** What a position comes to for tax. */
@@ -99,8 +130,16 @@ export interface TaxLine {
   amount: number
 }
 
+/** What a fund passes to its investors: its totals by the character they keep. */
+export interface InvestorLine {
+  label: string
+  amount: number | null
+  note: string
+}
+
 export interface TaxEstimate {
   jurisdiction: Jurisdiction
+  entity: Entity
   year: number
   currency: string
   profile: TaxProfile
@@ -113,8 +152,12 @@ export interface TaxEstimate {
     interestPaid: number
     disposals: number
     review: number
+    /** interest paid deducted from the income (a company) */
+    deducted: number
+    /** positions open at the year's end whose accrued interest is not in the figures (accrual books) */
+    accruedOpen: number
   }
-  /** income after any allowance or threshold: what the tax below is charged on */
+  /** income after any allowance, threshold or deduction: what the tax below is charged on */
   taxableIncome: number
   lines: TaxLine[]
   /** the extra tax the lending income causes */
@@ -123,6 +166,10 @@ export interface TaxEstimate {
   effectiveRate: number | null
   /** the rate on the next unit of income */
   marginalRate: number
+  /** the year's lending result, before and after this tax: income − interest paid, then − tax */
+  result: { net: number; afterTax: number }
+  /** a fund: what passes to its investors, by character; empty otherwise */
+  investors: InvestorLine[]
   caveats: string[]
   sources: { title: string; url: string }[]
   /** every position of the report, with its outcome and the rules behind it */
@@ -135,7 +182,7 @@ export interface TaxEstimate {
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 
-const SOURCES: Record<Jurisdiction, { title: string; url: string }[]> = {
+const SOURCES: Record<Book, { title: string; url: string }[]> = {
   de: [
     { title: 'BMF-Schreiben vom 6. März 2025: Einzelfragen zur ertragsteuerrechtlichen Behandlung bestimmter Kryptowerte', url: 'https://www.bundesfinanzministerium.de/Content/DE/Downloads/BMF_Schreiben/Steuerarten/Einkommensteuer/2025-03-06-einzelfragen-kryptowerte-bmf-schreiben.html' },
     { title: '§ 22 Nr. 3 EStG (sonstige Leistungen, Freigrenze 256 €)', url: 'https://www.gesetze-im-internet.de/estg/__22.html' },
@@ -148,6 +195,26 @@ const SOURCES: Record<Jurisdiction, { title: string; url: string }[]> = {
     { title: 'Rev. Proc. 2024-40 (2025 brackets)', url: 'https://www.irs.gov/pub/irs-drop/rp-24-40.pdf' },
     { title: 'Rev. Proc. 2025-32 (2026 brackets)', url: 'https://www.irs.gov/pub/irs-drop/rp-25-32.pdf' },
     { title: 'IRC § 1411 (net investment income tax)', url: 'https://www.law.cornell.edu/uscode/text/26/1411' },
+  ],
+  'de-corp': [
+    { title: '§ 8, § 23 KStG (Einkommen, Steuersatz)', url: 'https://www.gesetze-im-internet.de/kstg_1977/' },
+    { title: 'Gewerbesteuergesetz, §§ 7, 8, 11, 16', url: 'https://www.gesetze-im-internet.de/gewstg/' },
+    { title: '§ 4h EStG (Zinsschranke)', url: 'https://www.gesetze-im-internet.de/estg/__4h.html' },
+    { title: 'Solidaritätszuschlaggesetz 1995, §§ 3, 4', url: 'https://www.gesetze-im-internet.de/solzg_1995/' },
+  ],
+  'us-corp': [
+    { title: 'IRC § 11 (corporate tax rate)', url: 'https://www.law.cornell.edu/uscode/text/26/11' },
+    { title: 'IRC § 163(j) (business interest limit)', url: 'https://www.law.cornell.edu/uscode/text/26/163' },
+    { title: 'IRC § 451 (timing of inclusion, accrual method)', url: 'https://www.law.cornell.edu/uscode/text/26/451' },
+  ],
+  'de-fund': [
+    { title: 'Investmentsteuergesetz (InvStG 2018): §§ 6, 15, 16, 18–20', url: 'https://www.gesetze-im-internet.de/invstg_2018/' },
+  ],
+  'us-fund': [
+    { title: 'IRC §§ 701–704 (partnerships)', url: 'https://www.law.cornell.edu/uscode/text/26/701' },
+    { title: 'IRC § 864(b)(2) (trading safe harbor)', url: 'https://www.law.cornell.edu/uscode/text/26/864' },
+    { title: 'IRC § 514 (debt-financed income)', url: 'https://www.law.cornell.edu/uscode/text/26/514' },
+    { title: 'Instructions for Schedule K-1 (Form 1065)', url: 'https://www.irs.gov/forms-pubs/about-schedule-k-1-form-1065' },
   ],
 }
 
@@ -181,6 +248,59 @@ function lastOut(own: Row[]): string | null {
   return t
 }
 
+const pctText = (x: number) => `${Math.round(x * 1000) / 10} %`
+
+const INCOME_TREATMENT: Record<Book, string> = {
+  de: 'Lending income, § 22 Nr. 3 EStG, valued when received (withdrawal)',
+  us: 'Interest: ordinary income, valued when received (withdrawal)',
+  'de-corp': 'Lending income: business income of the company (§ 8 Abs. 2 KStG), booked as it accrues',
+  'us-corp': 'Interest: ordinary income of the corporation, accrued',
+  'de-fund': 'Lending income of the fund, booked as it accrues; not taxed at fund level (§ 6 InvStG)',
+  'us-fund': 'Interest: ordinary income, accrued and allocated to the partners',
+}
+const PAID_TREATMENT: Record<Book, string> = {
+  de: 'Interest paid on a loan: deductible only as Werbungskosten of the income it financed; not deducted here',
+  us: 'Interest paid: investment interest (Form 4952) only if you itemize; not deducted here',
+  'de-corp': 'Interest paid on a loan: a business expense, deducted (Zinsschranke over € 3 million; Gewerbesteuer add-back over € 200,000)',
+  'us-corp': 'Interest paid: deductible business interest, deducted (subject to § 163(j))',
+  'de-fund': 'Interest paid: lowers the fund\'s result; no tax effect at fund level',
+  'us-fund': 'Interest paid: allocated to the partners (investment interest, K-1 box 13 code H, for an investor fund)',
+}
+const CLAIM_TREATMENT: Record<Book, string> = {
+  de: 'Reward claimed: § 22 Nr. 3 EStG at its value when received',
+  us: 'Reward claimed: ordinary income at its value when received',
+  'de-corp': 'Reward claimed: business income at its value when received',
+  'us-corp': 'Reward claimed: ordinary income at its value when received',
+  'de-fund': 'Reward claimed: fund income at its value when received; not taxed at fund level',
+  'us-fund': 'Reward claimed: ordinary income at its value when received, allocated to the partners',
+}
+const DISPOSAL_TREATMENT: Record<Book, { liquidation: string; swap: string }> = {
+  de: {
+    liquidation: 'Collateral sold in a liquidation: a private disposal (§ 23 EStG); taxable gain only if acquired within a year; needs the cost basis',
+    swap: 'Token swapped away: a private disposal (§ 23 EStG); needs the cost basis',
+  },
+  us: {
+    liquidation: 'Collateral sold in a liquidation: a disposal; capital gain or loss against your cost basis (Form 8949)',
+    swap: 'Token swapped away: a disposal; needs the cost basis',
+  },
+  'de-corp': {
+    liquidation: 'Collateral sold in a liquidation: gain or loss against book value is part of the profit, whatever the holding period; needs book values',
+    swap: 'Token swapped away: gain or loss against book value is part of the profit; needs book values',
+  },
+  'us-corp': {
+    liquidation: 'Collateral sold in a liquidation: capital gain or loss against basis, taxed at 21 %; losses offset capital gains only',
+    swap: 'Token swapped away: capital gain or loss against basis; needs the basis',
+  },
+  'de-fund': {
+    liquidation: 'Collateral sold in a liquidation: not taxed at fund level; reaches investors through the unit price',
+    swap: 'Token swapped away: not taxed at fund level; reaches investors through the unit price',
+  },
+  'us-fund': {
+    liquidation: 'Collateral sold in a liquidation: capital gain or loss allocated to the partners (K-1 boxes 8, 9a); needs the basis',
+    swap: 'Token swapped away: capital gain or loss allocated to the partners; needs the basis',
+  },
+}
+
 /** Above this yearly rate, interest is taken for a data error (an event booked with a wrong amount). */
 const MAX_PLAUSIBLE_APR = 1
 
@@ -209,18 +329,42 @@ function interestValue(p: PositionSummary): number | null {
   return round2((Number(p.interest) * p.out.value) / out)
 }
 
+/**
+ * Accrual books: the share of a carried-in position's interest that falls in the year, straight-line
+ * by time from the start of the position to its last outflow. 1 for a position that began in the year.
+ */
+export function yearShare(p: PositionSummary, own: Row[], year: number): number {
+  if (!p.opening) return 1
+  const start = Date.parse(p.opening.since)
+  const end = Date.parse(lastOut(own) ?? '')
+  const y0 = Date.UTC(year, 0, 1)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start >= y0 || end <= start) return 1
+  return Math.min(1, Math.max(0, (end - y0) / (end - start)))
+}
+
+const decimal = (n: number) => {
+  const s = n.toFixed(8).replace(/\.?0+$/, '')
+  return s === '-0' ? '0' : s
+}
+
 /** What the report's events mean for tax, independent of the rate tables. */
-export function taxItems(report: Report, j: Jurisdiction): TaxItem[] {
+export function taxItems(report: Report, j: Jurisdiction, entity: Entity = 'individual'): TaxItem[] {
   const items: TaxItem[] = []
-  const de = j === 'de'
-  const R = (...keys: RuleKey[]) => keys.map((k) => ruleId(j, k))
+  const book = bookOf(j, entity)
+  const accrual = entity !== 'individual'
+  const R = (...keys: RuleKey[]) => keys.map((k) => ruleId(book, k))
   for (const p of report.positions) {
     const own = rowsOf(p, report.rows)
     const base = { venue: p.venue, market: p.market, symbol: p.symbol, date: lastOut(own), ref: positionRef(p) }
     const isSupply = p.side !== 'borrow'
     if (p.interest !== null && Number(p.interest) !== 0) {
-      const v = interestValue(p)
+      const full = interestValue(p)
       const bad = implausible(p, own, report.year)
+      // accrual books: only the year's share of a carried-in position's interest
+      const share = accrual && !bad ? yearShare(p, own, report.year) : 1
+      const v = share === 1 || full === null ? full : round2(full * share)
+      const amount = share === 1 ? p.interest : decimal(Number(p.interest) * share)
+      const lifetime = share < 1 ? { lifetime: { amount: p.interest, value: full, share, since: p.opening!.since } } : {}
       if (bad) {
         items.push({
           ...base,
@@ -237,26 +381,28 @@ export function taxItems(report: Report, j: Jurisdiction): TaxItem[] {
       } else if (isSupply) {
         items.push({
           ...base,
+          ...lifetime,
           kind: 'income',
           counted: v !== null && v > 0,
-          amount: p.interest,
+          amount,
           value: v,
-          treatment: de
-            ? 'Lending income, § 22 Nr. 3 EStG, valued when received (withdrawal)'
-            : 'Interest: ordinary income, valued when received (withdrawal)',
-          rules: v === null ? R('unpriced', 'lending_income') : R('lending_income', 'received_on_withdrawal', 'threshold', 'principal', ...(p.side === 'share' ? (['receipt_token'] as RuleKey[]) : [])),
+          treatment: INCOME_TREATMENT[book] + (share < 1 ? `; ${pctText(share)} of its interest falls in ${report.year}` : ''),
+          rules:
+            v === null
+              ? R('unpriced', 'lending_income')
+              : R('lending_income', accrual ? 'accrual' : 'received_on_withdrawal', 'threshold', 'principal', ...(p.side === 'share' ? (['receipt_token'] as RuleKey[]) : [])),
         })
       } else {
+        const corp = entity === 'corporation'
         items.push({
           ...base,
+          ...lifetime,
           kind: 'interest_paid',
-          counted: false,
-          amount: p.interest,
+          counted: corp && v !== null && v > 0,
+          amount,
           value: v,
-          treatment: de
-            ? 'Interest paid on a loan: deductible only as Werbungskosten of the income it financed; not deducted here'
-            : 'Interest paid: investment interest (Form 4952) only if you itemize; not deducted here',
-          rules: R('interest_paid', 'principal'),
+          treatment: PAID_TREATMENT[book] + (share < 1 ? `; ${pctText(share)} of it falls in ${report.year}` : ''),
+          rules: R('interest_paid', ...(corp ? (['interest_limit'] as RuleKey[]) : []), ...(accrual ? (['accrual'] as RuleKey[]) : []), 'principal'),
         })
       }
     } else if (p.status === 'closed' && p.out.amount !== '0' && p.interest === null && isSupply && !own.some((r) => r.type === 'liquidation')) {
@@ -279,7 +425,7 @@ export function taxItems(report: Report, j: Jurisdiction): TaxItem[] {
         ...base,
         kind: 'income',
         counted: r.value !== null && r.value > 0,
-        treatment: de ? 'Reward claimed: § 22 Nr. 3 EStG at its value when received' : 'Reward claimed: ordinary income at its value when received',
+        treatment: CLAIM_TREATMENT[book],
         rules: r.value === null ? R('unpriced', 'reward') : R('reward', 'threshold'),
       })
     else if (r.type === 'liquidation')
@@ -287,9 +433,7 @@ export function taxItems(report: Report, j: Jurisdiction): TaxItem[] {
         ...base,
         kind: 'disposal',
         counted: false,
-        treatment: de
-          ? 'Collateral sold in a liquidation: a private disposal (§ 23 EStG); taxable gain only if acquired within a year; needs the cost basis'
-          : 'Collateral sold in a liquidation: a disposal; capital gain or loss against your cost basis (Form 8949)',
+        treatment: DISPOSAL_TREATMENT[book].liquidation,
         rules: R('liquidation'),
       })
     else if (r.type === 'swap_out')
@@ -297,7 +441,7 @@ export function taxItems(report: Report, j: Jurisdiction): TaxItem[] {
         ...base,
         kind: 'disposal',
         counted: false,
-        treatment: de ? 'Token swapped away: a private disposal (§ 23 EStG); needs the cost basis' : 'Token swapped away: a disposal; needs the cost basis',
+        treatment: DISPOSAL_TREATMENT[book].swap,
         rules: R('swap'),
       })
   }
@@ -316,9 +460,23 @@ const cash = (v: number | null, cur: string) => (v === null ? 'no price' : `${v.
  * interest paid, review) and the ones that give none (open, nothing earned), so that "why is this
  * not taxed" has an answer too.
  */
-export function positionRulings(report: Report, j: Jurisdiction, items: TaxItem[] = taxItems(report, j)): PositionRuling[] {
+export function positionRulings(
+  report: Report,
+  j: Jurisdiction,
+  items?: TaxItem[],
+  entity: Entity = 'individual',
+): PositionRuling[] {
+  items ??= taxItems(report, j, entity)
   const cur = report.currency.toUpperCase()
-  const R = (...keys: RuleKey[]) => keys.map((k) => ruleId(j, k))
+  const book = bookOf(j, entity)
+  const R = (...keys: RuleKey[]) => keys.map((k) => ruleId(book, k))
+  // the year's share of a carried-in position's interest, under accrual books
+  const accrued = (item: TaxItem, word: string) =>
+    item.lifetime
+      ? [
+          `Accrual: the position ran from ${item.lifetime.since.slice(0, 10)} to ${item.date?.slice(0, 10)}; ${pctText(item.lifetime.share)} of that time is in ${report.year}, so ${tok(item.amount, item.symbol)} of the ${tok(item.lifetime.amount, item.symbol)} ${word} belongs to ${report.year}, the rest to earlier years' accounts`,
+        ]
+      : []
   const byRef = new Map(items.filter((i) => i.ref).map((i) => [i.ref!, i]))
   return report.positions.map((p) => {
     const ref = positionRef(p)
@@ -343,19 +501,28 @@ export function positionRulings(report: Report, j: Jurisdiction, items: TaxItem[
       if (item.kind === 'income') {
         outcome = 'income'
         facts.push(
-          `Interest earned: ${tok(p.out.amount, p.symbol)} − ${tok(p.in.amount, p.symbol)}${minus} = ${tok(item.amount, p.symbol)}`,
+          `Interest earned: ${tok(p.out.amount, p.symbol)} − ${tok(p.in.amount, p.symbol)}${minus} = ${tok(item.lifetime?.amount ?? item.amount, p.symbol)}`,
+          ...accrued(item, 'earned'),
           item.value === null
             ? 'Value: no price for the withdrawals, so no value'
             : `Value: ${tok(item.amount, p.symbol)} at the average price of the withdrawals = ${cash(item.value, cur)}`,
         )
-        summary = item.counted ? `${cash(item.value, cur)} of lending income, counted` : 'Lending income without a price: not counted'
+        summary = item.counted
+          ? `${cash(item.value, cur)} of lending income, counted${entity === 'fund' ? ' in the fund\'s result' : ''}`
+          : 'Lending income without a price: not counted'
       } else if (item.kind === 'interest_paid') {
         outcome = 'cost'
         facts.push(
-          `Interest paid: ${tok(p.out.amount, p.symbol)} − ${tok(p.in.amount, p.symbol)}${minus} = ${tok(item.amount, p.symbol)}`,
+          `Interest paid: ${tok(p.out.amount, p.symbol)} − ${tok(p.in.amount, p.symbol)}${minus} = ${tok(item.lifetime?.amount ?? item.amount, p.symbol)}`,
+          ...accrued(item, 'paid'),
           `Value: at the average price of the repayments = ${cash(item.value, cur)}`,
         )
-        summary = `${cash(item.value, cur)} of interest paid: a cost, listed and not deducted`
+        summary =
+          entity === 'corporation'
+            ? `${cash(item.value, cur)} of interest paid: a business expense, deducted`
+            : entity === 'fund'
+              ? `${cash(item.value, cur)} of interest paid: lowers the fund's result${j === 'us' ? ', allocated to the partners' : ''}`
+              : `${cash(item.value, cur)} of interest paid: a cost, listed and not deducted`
       } else {
         outcome = 'review'
         summary = item.rules[0] === ruleId(j, 'implausible') ? 'The amounts do not add up: not counted, needs a check' : 'Interest not known: its deposits are not all on record'
@@ -367,8 +534,13 @@ export function positionRulings(report: Report, j: Jurisdiction, items: TaxItem[
       summary = 'Liquidated: the collateral sold is a disposal, listed separately'
     } else if (p.status === 'open') {
       outcome = 'open'
-      rules = R('open_position', 'principal')
-      summary = 'Still open: nothing counted this year'
+      if (entity === 'individual') {
+        rules = R('open_position', 'principal')
+        summary = 'Still open: nothing counted this year'
+      } else {
+        rules = R('accrual_open', 'principal')
+        summary = `Still open: interest accrued by 31 December belongs to ${report.year}, not computed here`
+      }
     } else if (p.status !== 'closed') {
       outcome = 'review'
       rules = R('status_unknown')
@@ -408,11 +580,14 @@ export function positionRulings(report: Report, j: Jurisdiction, items: TaxItem[
 
 export function estimateTax(report: Report, profile: TaxProfile): TaxEstimate {
   const j = profile.jurisdiction
+  const entity: Entity = profile.entity ?? 'individual'
   const err = taxEstimateError(report, j)
   if (err) throw new Error(err)
   const year = report.year
-  const items = taxItems(report, j)
-  const positions = positionRulings(report, j, items)
+  const book = bookOf(j, entity)
+  const accrual = entity !== 'individual'
+  const items = taxItems(report, j, entity)
+  const positions = positionRulings(report, j, items, entity)
   const sum = (k: ItemKind, pred: (i: TaxItem) => boolean = () => true) =>
     round2(items.filter((i) => i.kind === k && pred(i)).reduce((s, i) => s + (i.value ?? 0), 0))
   const income = sum('income', (i) => i.counted)
@@ -422,12 +597,23 @@ export function estimateTax(report: Report, profile: TaxProfile): TaxEstimate {
     interestPaid: sum('interest_paid'),
     disposals: sum('disposal'),
     review: sum('review'),
+    deducted: sum('interest_paid', (i) => i.counted),
+    accruedOpen: accrual ? positions.filter((p) => p.outcome === 'open').length : 0,
   }
-  const other = Math.max(0, profile.otherIncome || 0)
   const caveats: string[] = [
-    'An estimate of the tax on lending income only, not a tax return and not tax advice.',
-    'Interest counts when a position is closed (all of it withdrawn) in the year; interest still in open positions is not counted.',
+    entity === 'individual'
+      ? 'An estimate of the tax on lending income only, not a tax return and not tax advice.'
+      : entity === 'corporation'
+        ? 'An estimate of the corporate tax on the lending result only, not a tax return and not tax advice.'
+        : 'An estimate of the fund-level tax on the lending result and of what passes to the investors; not a tax return and not tax advice.',
+    accrual
+      ? 'Accrual books: interest of positions closed in the year is counted, apportioned straight-line by time where the position was carried in from an earlier year.'
+      : 'Interest counts when a position is closed (all of it withdrawn) in the year; interest still in open positions is not counted.',
   ]
+  if (totals.accruedOpen)
+    caveats.push(
+      `${totals.accruedOpen} position${totals.accruedOpen === 1 ? ' is' : 's are'} still open: interest accrued by 31 December is not in the figures, because the report has no year-end balance. Book it from the protocols' balances.`,
+    )
   // only a capped index split counts here; the index-only note has no kind or protocol
   if (report.truncated.some((t) => t.kind && t.protocol))
     caveats.push('Part of the history was capped by the index: interest of the positions concerned is not counted (see the items to review).')
@@ -436,22 +622,29 @@ export function estimateTax(report: Report, profile: TaxProfile): TaxEstimate {
   if (totals.unpriced) caveats.push(`${totals.unpriced} income item(s) have no price and are not counted.`)
 
   const cur = CURRENCY[j]
-  const R = (...keys: RuleKey[]) => keys.map((k) => ruleId(j, k))
+  const R = (...keys: RuleKey[]) => keys.map((k) => ruleId(book, k))
   const counted = items.filter((i) => i.kind === 'income' && i.counted).length
   const steps: TaxStep[] = [
     {
       text: counted
-        ? `Lending income counted: ${cash(income, cur)}, from ${counted} ${counted === 1 ? 'item' : 'items'} (interest of positions closed in ${year}, and rewards claimed).`
+        ? `Lending income counted: ${cash(income, cur)}, from ${counted} ${counted === 1 ? 'item' : 'items'} (interest of positions closed in ${year}${accrual ? ', apportioned by time where carried in from an earlier year' : ''}, and rewards claimed).`
         : `No lending income counted in ${year}: no position was closed with interest, and no reward was claimed.`,
-      rules: R('lending_income', 'received_on_withdrawal'),
+      rules: R('lending_income', accrual ? 'accrual' : 'received_on_withdrawal'),
     },
   ]
+  if (totals.accruedOpen)
+    steps.push({
+      text: `${totals.accruedOpen} position${totals.accruedOpen === 1 ? ' was' : 's were'} still open: the interest accrued in ${totals.accruedOpen === 1 ? 'it' : 'them'} by 31 December belongs to ${year} on the accrual basis, but is not in this figure.`,
+      rules: R('accrual_open'),
+    })
   let lines: TaxLine[]
   let tax: number
   let taxableIncome = income
   let marginalRate: number
+  let investors: InvestorLine[] = []
 
-  if (j === 'de') {
+  if (entity === 'individual' && j === 'de') {
+    const other = Math.max(0, profile.otherIncome || 0)
     const joint = !!profile.joint
     const church = profile.churchRate ?? 0
     const other22 = Math.max(0, profile.other22 ?? 0)
@@ -498,7 +691,8 @@ export function estimateTax(report: Report, profile: TaxProfile): TaxEstimate {
       'Whether depositing into a pool for a receipt token is itself a swap (Tausch) is not settled; this estimate treats deposits and withdrawals as not taxable.',
       `Tariff ${year}: Grundfreibetrag € ${DE_TARIFF[year]!.g.toLocaleString('de-DE')}. Church tax is not deducted as a Sonderausgabe here.`,
     )
-  } else {
+  } else if (entity === 'individual') {
+    const other = Math.max(0, profile.otherIncome || 0)
     const status = profile.filingStatus ?? 'single'
     const before = usIncomeTax(other, year, status)
     const after = usIncomeTax(other + income, year, status)
@@ -526,10 +720,130 @@ export function estimateTax(report: Report, profile: TaxProfile): TaxEstimate {
       'State and local income tax are not included.',
       'Net investment income tax approximates MAGI as your taxable income plus the standard deduction.',
     )
+  } else if (entity === 'corporation') {
+    // a company's other profit can be a loss: the lending profit then fills it before any tax is due
+    const other = Number.isFinite(profile.otherIncome) ? profile.otherIncome : 0
+    const net = round2(income - totals.deducted)
+    taxableIncome = net
+    if (totals.deducted)
+      steps.push({
+        text: `Interest paid on loans, ${cash(totals.deducted, cur)}, is a business expense and is deducted: the lending profit is ${cash(net, cur)}.`,
+        rules: R('interest_paid', 'interest_limit'),
+      })
+    steps.push({
+      text:
+        j === 'de'
+          ? 'There is no exemption limit: everything a company earns is business income (§ 8 Abs. 2 KStG).'
+          : 'There is no exemption limit: all of it is taxed at the corporate rate.',
+      rules: R('threshold'),
+    })
+    const loss = other < 0 ? ` The other profit is a loss of ${cash(-other, cur)}: the lending profit fills it first.` : ''
+    if (j === 'de') {
+      const H = profile.hebesatz ?? DE_HEBESATZ_DEFAULT
+      const b = deCorpTax(other, year, H, 0)
+      const a = deCorpTax(other + net, year, H, totals.deducted)
+      const kst = round2(a.kst - b.kst)
+      const soli = round2(a.soli - b.soli)
+      const gewst = round2(a.gewst - b.gewst)
+      lines = [
+        { label: 'Körperschaftsteuer (15 %, § 23 KStG)', amount: kst },
+        { label: 'Solidaritätszuschlag (5.5 % of it)', amount: soli },
+        { label: `Gewerbesteuer (3.5 % × Hebesatz ${H} %)`, amount: gewst },
+      ]
+      tax = round2(kst + soli + gewst)
+      const total = (x: number) => {
+        const t = deCorpTax(x, year, H, totals.deducted)
+        return t.kst + t.soli + t.gewst
+      }
+      marginalRate = (total(other + net + 100) - total(other + net)) / 100
+      steps.push({
+        text: `Tax: Körperschaftsteuer, Solidaritätszuschlag and Gewerbesteuer (Hebesatz ${H} %) on a profit of ${cash(round2(other + net), cur)}, less the same on the other profit of ${cash(other, cur)} alone = ${cash(tax, cur)}.${loss}${tax < 0 ? ' A negative figure is tax saved: the interest paid lowers the tax on the other profit.' : ''}`,
+        rules: R('entity_tax', 'trade_tax'),
+      })
+      caveats.push(
+        'Gewerbesteuer: a quarter of interest paid above € 200,000 is added back; the report counts only the interest in these wallets toward that, and models no other additions or deductions.',
+        'Loss carry-forward (§ 10d EStG) is not modelled: a loss carried in from earlier years would lower the tax.',
+        'Whether depositing into a pool for a receipt token is a swap (Tausch) that realizes hidden reserves is not settled; this estimate treats it as not taxable.',
+        'Disposals (liquidations, swaps) are taxable for a company whatever the holding period, against book value; they are listed with their proceeds, not computed.',
+      )
+    } else {
+      const rate = US_CORP_RATE[year]!
+      const fed = round2(usCorpTax(other + net, year) - usCorpTax(other, year))
+      lines = [{ label: `Federal corporate income tax (${Math.round(rate * 100)} %, § 11)`, amount: fed }]
+      tax = fed
+      marginalRate = (usCorpTax(other + net + 100, year) - usCorpTax(other + net, year)) / 100
+      steps.push({
+        text: `Tax: ${Math.round(rate * 100)} % of ${cash(round2(other + net), cur)}, less ${Math.round(rate * 100)} % of the other ${cash(other, cur)} alone = ${cash(fed, cur)}.${loss}${tax < 0 ? ' A negative figure is tax saved: the interest paid lowers the tax on the other income.' : ''}`,
+        rules: R('entity_tax'),
+      })
+      caveats.push(
+        'No IRS guidance names DeFi lending; interest is treated as ordinary income, accrued. Depositing for a receipt token is treated as not a disposal, which is not settled.',
+        'Interest paid is deducted in full: the § 163(j) limit, if the company is not exempt as a small business, is not applied.',
+        'State and local income tax, NOL carry-forwards and the corporate AMT are not included.',
+        'Disposals (liquidations, swaps) are capital gains or losses against basis; listed with their proceeds, not computed.',
+      )
+    }
+  } else {
+    // a fund: no tax at fund level on this income; it passes to the investors
+    const net = round2(income - totals.interestPaid)
+    taxableIncome = 0
+    tax = 0
+    marginalRate = 0
+    const borrowed = items.some((i) => i.kind === 'interest_paid') || report.positions.some((p) => p.side === 'borrow')
+    if (j === 'de') {
+      lines = [
+        { label: 'Körperschaftsteuer at fund level (§ 6 InvStG)', amount: 0 },
+        { label: 'Gewerbesteuer (exempt, § 15 InvStG)', amount: 0 },
+      ]
+      steps.push(
+        {
+          text: `No tax at fund level: an investment fund pays Körperschaftsteuer only on German dividends, German real estate income and other German-source income, and lending on decentralized protocols earns none of these. The fund's lending result of ${cash(net, cur)} goes into its net asset value.`,
+          rules: R('entity_tax', 'trade_tax'),
+        },
+        {
+          text: 'The investors are taxed instead: on distributions, on the Vorabpauschale for what the fund keeps, and on the gain when they sell their units, with no partial exemption for a fund of crypto assets.',
+          rules: R('investors'),
+        },
+      )
+      investors = [
+        { label: 'Lending income and rewards', amount: income, note: 'Part of the fund\'s result and net asset value; not taxed at fund level' },
+        { label: 'Interest paid on loans', amount: totals.interestPaid, note: 'Lowers the result; no tax effect at fund level' },
+        { label: 'Lending result', amount: net, note: 'Reaches investors through distributions, the Vorabpauschale (§ 18 InvStG) and the unit price (§ 19 InvStG); Teilfreistellung 0 %' },
+      ]
+      caveats.push(
+        'Assumes an Investmentfonds under the InvStG (an AIF or UCITS). A fund set up as a partnership (GmbH & Co. KG) is transparent: its partners are taxed, and if it is gewerblich geprägt it owes Gewerbesteuer itself.',
+        'Assumes the Gewerbesteuer exemption of § 15 InvStG holds: whether active lending, borrowing and looping are aktive unternehmerische Bewirtschaftung is not settled.',
+        'Assumes none of the income is German-source (§ 6 Abs. 2 InvStG); German-source income would be taxed at 15 % at fund level.',
+      )
+    } else {
+      lines = [{ label: 'Federal income tax at the fund (partnership, § 701)', amount: 0 }]
+      steps.push(
+        {
+          text: `No federal income tax at the fund: a partnership passes its income and expenses to its partners. ${cash(income, cur)} of lending income${totals.interestPaid ? ` and ${cash(totals.interestPaid, cur)} of interest paid are` : ' is'} allocated to them.`,
+          rules: R('entity_tax'),
+        },
+        {
+          text: `Each partner is taxed on their share at their own rates. Foreign partners${borrowed ? ' and tax-exempt partners' : ''} need a closer look.`,
+          rules: R('investors', 'foreign_investors', ...(borrowed ? (['tax_exempt_investors'] as RuleKey[]) : [])),
+        },
+      )
+      investors = [
+        { label: 'Lending income and rewards', amount: income, note: 'K-1 box 5 (interest) or box 11 code A (other portfolio income): the character is not settled' },
+        { label: 'Interest paid on loans', amount: totals.interestPaid, note: 'K-1 box 13 code H (investment interest) for an investor fund; a trade expense for a trader fund' },
+        { label: 'Disposal proceeds', amount: totals.disposals, note: 'Capital gain or loss, K-1 boxes 8 and 9a: needs the basis' },
+      ]
+      caveats.push(
+        'Assumes the fund is a partnership for tax. A fund taxed as a corporation (many offshore feeders) pays corporate tax: estimate it as a company.',
+        'No IRS guidance names DeFi lending; interest is treated as ordinary income, accrued. Depositing for a receipt token is treated as not a disposal, which is not settled.',
+        'State taxes (composite returns, withholding, entity-level elections) are not included.',
+      )
+    }
   }
 
+  const net = round2(income - totals.interestPaid)
   return {
     jurisdiction: j,
+    entity,
     year,
     currency: CURRENCY[j],
     profile,
@@ -540,24 +854,40 @@ export function estimateTax(report: Report, profile: TaxProfile): TaxEstimate {
     tax,
     effectiveRate: income > 0 ? Math.round((tax / income) * 10000) / 10000 : null,
     marginalRate: Math.round(marginalRate * 10000) / 10000,
+    result: { net, afterTax: round2(net - tax) },
+    investors,
     caveats,
-    sources: SOURCES[j],
+    sources: entity === 'individual' ? SOURCES[j] : [...SOURCES[book as Exclude<Book, Jurisdiction>], ...SOURCES[j].slice(0, 1)],
     positions,
     steps,
     rules: rulesFor([...steps.flatMap((s) => s.rules), ...positions.flatMap((p) => p.rules), ...items.flatMap((i) => i.rules)]),
   }
 }
 
-/** Reads a profile from query parameters: jurisdiction, income, joint, church, other22, status. */
+/**
+ * Reads a profile from query parameters: jurisdiction, entity (individual, corporation, fund),
+ * income; for a person also joint, church, other22 (de) or status (us); for a German company hebesatz.
+ */
 export function profileFromQuery(q: { get(key: string): string | null }): TaxProfile | string {
   const j = q.get('jurisdiction') ?? ''
   if (j !== 'de' && j !== 'us') return 'jurisdiction must be de or us'
-  const num = (k: string) => {
+  const entity = (q.get('entity') || 'individual') as Entity
+  if (!ENTITIES.includes(entity)) return 'entity must be individual, corporation or fund'
+  const num = (k: string, signed = false) => {
     const s = q.get(k)
     if (s === null || s === '') return 0
     const n = Number(s)
-    return Number.isFinite(n) && n >= 0 && n < 1e10 ? n : NaN
+    return Number.isFinite(n) && (signed || n >= 0) && Math.abs(n) < 1e10 ? n : NaN
   }
+  if (entity === 'corporation') {
+    const otherIncome = num('income', true)
+    if (Number.isNaN(otherIncome)) return 'income must be a number'
+    if (j === 'us') return { jurisdiction: 'us', entity, otherIncome }
+    const h = q.get('hebesatz') ? Number(q.get('hebesatz')) : DE_HEBESATZ_DEFAULT
+    if (!Number.isFinite(h) || h < DE_HEBESATZ_MIN || h > 1000) return `hebesatz must be a percentage from ${DE_HEBESATZ_MIN} to 1000`
+    return { jurisdiction: 'de', entity, otherIncome, hebesatz: h }
+  }
+  if (entity === 'fund') return { jurisdiction: j, entity, otherIncome: 0 }
   const otherIncome = num('income')
   const other22 = num('other22')
   if (Number.isNaN(otherIncome) || Number.isNaN(other22)) return 'income and other22 must be non-negative numbers'

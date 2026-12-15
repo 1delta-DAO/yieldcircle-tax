@@ -413,7 +413,38 @@ const TAX = {
   de: { cur: 'EUR', income: 'Other taxable income (zvE)', hint: 'Zu versteuerndes Einkommen from everything else, in EUR (after Werbungskosten, Sonderausgaben, allowances). § 22 Nr. 3: staking, other lending and similar income, which counts against the same € 256 Freigrenze.' },
   us: { cur: 'USD', income: 'Other taxable income', hint: 'Federal taxable income from everything else, in USD, after the standard or itemized deduction. Federal only: no state tax.' },
 }
+/** A company or a fund: labels and hints by jurisdiction. */
+const ENTITY_TAX = {
+  corporation: {
+    de: { income: 'Other taxable profit', hint: 'A GmbH or AG: the profit from everything else, in EUR (negative for a loss). Körperschaftsteuer 15 %, Soli and Gewerbesteuer at the Hebesatz of the municipality; interest paid is deducted; accrual basis.' },
+    us: { income: 'Other taxable income', hint: 'A C corporation: taxable income from everything else, in USD (negative for a loss). Flat 21 % federal; interest paid is deducted; accrual basis. No state tax.' },
+  },
+  fund: {
+    de: { hint: 'An investment fund under the InvStG: no tax at fund level on lending income that is not German-source; investors are taxed on distributions, the Vorabpauschale and unit sales. Accrual basis.' },
+    us: { hint: 'A fund taxed as a partnership: no federal tax at fund level; income and interest paid pass to the partners on Schedule K-1. Accrual basis.' },
+  },
+}
 let jurisdiction = ''
+const entityOf = () => $('taxEntity').value
+/** Shows the fields that apply to the jurisdiction and the taxpayer. */
+function syncTaxFields() {
+  const j = jurisdiction
+  const ent = entityOf()
+  for (const el of $('taxForm').querySelectorAll('[data-for], [data-ent]'))
+    el.hidden = (el.dataset.for && el.dataset.for !== j) || (el.dataset.ent && !el.dataset.ent.split(' ').includes(ent))
+  const t = ent === 'individual' ? TAX[j] : ENTITY_TAX[ent][j]
+  if (t.income) $('taxIncomeLabel').textContent = `${t.income}, ${TAX[j].cur}`
+  $('taxIncomeHint').textContent = t.hint
+  $('consultTitle').textContent = ent === 'corporation' ? "Report for the company's tax adviser" : ent === 'fund' ? "Report for the fund's tax adviser" : 'Report for your tax consultant'
+}
+$('taxEntity').onchange = () => {
+  // a company's other profit may be a loss
+  $('taxIncome').min = entityOf() === 'corporation' ? '' : '0'
+  if (jurisdiction) {
+    syncTaxFields()
+    estimate()
+  }
+}
 const pct = (v) => (v === null || v === undefined ? dash : `${(v * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })} %`)
 const KIND = { income: 'income', interest_paid: 'interest paid', disposal: 'disposal', review: 'review' }
 
@@ -428,9 +459,7 @@ function setJurisdiction(j) {
     $('taxOut').innerHTML = `<div class="warn"><span>This report is in ${esc(report.currency)}: records only. Pick a tax jurisdiction above for an estimate; the report is then built in that country's currency.</span></div>`
     return
   }
-  for (const el of $('taxForm').querySelectorAll('[data-for]')) el.hidden = el.dataset.for !== j
-  $('taxIncomeLabel').textContent = `${TAX[j].income}, ${TAX[j].cur}`
-  $('taxIncomeHint').textContent = TAX[j].hint
+  syncTaxFields()
   estimate()
 }
 /** The switcher: the same wallets and year under another country's rules, which means in its currency. */
@@ -450,12 +479,18 @@ async function estimate() {
   const out = $('taxOut')
   if (!report) return
   if (!jurisdiction) return
-  const q = new URLSearchParams({ jurisdiction, income: $('taxIncome').value || '0' })
-  if (jurisdiction === 'de') {
-    q.set('joint', $('taxJoint').value)
-    q.set('church', $('taxChurch').value)
-    q.set('other22', $('taxOther22').value || '0')
-  } else q.set('status', $('taxStatus').value)
+  const ent = entityOf()
+  const q = new URLSearchParams({ jurisdiction, entity: ent })
+  if (ent !== 'fund') q.set('income', $('taxIncome').value || '0')
+  if (ent === 'corporation') {
+    if (jurisdiction === 'de') q.set('hebesatz', $('taxHebesatz').value || '400')
+  } else if (ent === 'individual') {
+    if (jurisdiction === 'de') {
+      q.set('joint', $('taxJoint').value)
+      q.set('church', $('taxChurch').value)
+      q.set('other22', $('taxOther22').value || '0')
+    } else q.set('status', $('taxStatus').value)
+  }
   const r = await fetch(`${API}/report/${report.id}/tax?${q}`)
   const e = await r.json()
   if (!r.ok) {
@@ -480,20 +515,38 @@ function ruleHtml(r) {
 function drawTax(e) {
   const cur = e.currency
   const rules = new Map(e.rules.map((r) => [r.id, r]))
-  const free = e.taxableIncome < e.totals.income
+  const ent = e.entity || 'individual'
+  const free = ent === 'individual' && e.taxableIncome < e.totals.income
   const country = e.jurisdiction === 'de' ? 'Germany' : 'United States'
+  const who = { individual: '', corporation: ' · company', fund: ' · fund' }[ent]
 
   // the header: what is owed, before anything else
   $('owed').hidden = false
-  $('owed').innerHTML = `<div><div class="k">Estimated tax owed · ${country} ${e.year}</div><div class="v">${fmt(e.tax)}<small>${esc(cur)}</small></div></div>
+  $('owed').innerHTML = `<div><div class="k">${ent === 'fund' ? 'Tax at fund level' : 'Estimated tax owed'} · ${country}${who} ${e.year}</div><div class="v">${fmt(e.tax)}<small>${esc(cur)}</small></div></div>
     <div class="why">${esc(e.steps.slice(0, 2).map((s) => s.text).join(' '))}<span class="more">See why, position by position ↓</span></div>`
 
-  const tiles = [
-    { k: 'Lending income', v: money(e.totals.income, cur), s: ((n) => `${n} ${n === 1 ? 'item' : 'items'} counted`)(e.items.filter((i) => i.kind === 'income' && i.counted).length) },
-    { k: 'Taxable', v: money(e.taxableIncome, cur), s: free ? 'below the € 256 Freigrenze' : 'added to your other income' },
-    { k: 'Estimated tax owed', v: money(e.tax, cur), s: `effective ${pct(e.effectiveRate)} on the income`, main: true },
-    { k: 'Marginal rate', v: pct(e.marginalRate), s: free ? 'once over the Freigrenze' : 'on the next unit of income' },
-  ]
+  const incomeTile = { k: 'Lending income', v: money(e.totals.income, cur), s: ((n) => `${n} ${n === 1 ? 'item' : 'items'} counted`)(e.items.filter((i) => i.kind === 'income' && i.counted).length) }
+  const tiles =
+    ent === 'individual'
+      ? [
+          incomeTile,
+          { k: 'Taxable', v: money(e.taxableIncome, cur), s: free ? 'below the € 256 Freigrenze' : 'added to your other income' },
+          { k: 'Estimated tax owed', v: money(e.tax, cur), s: `effective ${pct(e.effectiveRate)} on the income`, main: true },
+          { k: 'Marginal rate', v: pct(e.marginalRate), s: free ? 'once over the Freigrenze' : 'on the next unit of income' },
+        ]
+      : ent === 'corporation'
+        ? [
+            incomeTile,
+            { k: 'Taxable profit', v: money(e.taxableIncome, cur), s: e.totals.deducted ? `after ${money(e.totals.deducted, cur)} interest paid` : 'nothing to deduct' },
+            { k: 'Estimated tax owed', v: money(e.tax, cur), s: `effective ${pct(e.effectiveRate)} · marginal ${pct(e.marginalRate)}`, main: true },
+            { k: 'Result after tax', v: money(e.result.afterTax, cur), s: 'income − interest paid − tax' },
+          ]
+        : [
+            incomeTile,
+            { k: 'Net of interest paid', v: money(e.result.net, cur), s: 'the fund\'s lending result' },
+            { k: 'Tax at fund level', v: money(e.tax, cur), s: e.jurisdiction === 'de' ? 'not German-source income' : 'a partnership: passed through', main: true },
+            { k: 'To the investors', v: money(e.result.afterTax, cur), s: 'taxed in their hands' },
+          ]
   const lines = e.lines.map((l) => `<tr><td>${esc(l.label)}</td><td class="num">${money(l.amount, cur)}</td></tr>`).join('')
   const steps = e.steps.map((s) => `<li>${esc(s.text)}${s.rules.map((id) => rules.get(id)).filter(Boolean).map((r) => ` <span class="ref" title="${esc(r.why)}">${esc(r.basis)}</span>`).join('')}</li>`).join('')
   const positions = e.positions.map((p) => `<details class="pos">
@@ -517,7 +570,10 @@ function drawTax(e) {
       <td>${i.counted ? '<span class="ok">counted</span>' : '<span class="muted">not counted</span>'}</td>
       <td class="muted">${esc(i.treatment)}</td></tr>`).join('')
   const other = [
-    e.totals.interestPaid ? `Interest paid on loans: ${money(e.totals.interestPaid, cur)} (not deducted).` : null,
+    e.totals.interestPaid
+      ? `Interest paid on loans: ${money(e.totals.interestPaid, cur)} (${ent === 'corporation' ? 'deducted as a business expense' : ent === 'fund' ? 'passed to the investors' : 'not deducted'}).`
+      : null,
+    e.totals.accruedOpen ? `${e.totals.accruedOpen} open position${e.totals.accruedOpen === 1 ? '' : 's'}: interest accrued by 31 December not computed.` : null,
     e.totals.disposals ? `Disposals (liquidations, swaps): ${money(e.totals.disposals, cur)} of proceeds; the gain needs your cost basis.` : null,
     e.totals.review ? `To review (interest unknown or implausible): ${money(e.totals.review, cur)}, not counted.` : null,
   ].filter(Boolean)
@@ -528,6 +584,8 @@ function drawTax(e) {
         <h3>The tax, line by line</h3>
         <table class="tbl"><tbody>${lines}</tbody><tfoot><tr><td>Total</td><td class="num">${money(e.tax, cur)}</td></tr></tfoot></table>
         ${other.length ? `<ul class="tax-notes">${other.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}
+        ${e.investors?.length ? `<h3 style="margin-top:16px">To the investors</h3>
+        <table class="tbl"><tbody>${e.investors.map((l) => `<tr><td>${esc(l.label)}<span class="sub" style="font-family:inherit">${esc(l.note)}</span></td><td class="num">${money(l.amount, cur)}</td></tr>`).join('')}</tbody></table>` : ''}
       </div>
       <div>
         <h3>Why this figure</h3>

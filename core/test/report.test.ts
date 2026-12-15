@@ -265,6 +265,25 @@ describe('summarizePositions: positions carried into the year', () => {
     })
   })
 
+  it('judges a past year as it stood on 31 December, not today', () => {
+    const dec = [
+      ev({ ...share, kind: 'deposit', amountRaw: '6000000000', blockTs: t('2025-12-18'), txHash: 'p' }),
+    ].map((e) => ({ wallet: W, e }))
+    // closed in 2026, so the index no longer holds it: in 2025 it was still open
+    const [moved] = summarizePositions(dec, [], new Map([[W, []]]), [], year)
+    expect(moved).toMatchObject({ status: 'open', interest: null })
+    // held today: open too
+    const held = new Map([[W, [{ marketUid: dec[0]!.e.marketUid, posId: '', side: 'share' } as never]]])
+    expect(summarizePositions(dec, [], held, [], [])[0]!.status).toBe('open')
+    // neither held nor moved since, yet a balance is left: the records disagree
+    expect(summarizePositions(dec, [], new Map([[W, []]]), [], [])[0]!.status).toBe('unknown')
+    // while the year runs, today's state decides
+    expect(summarizePositions(dec, [], new Map([[W, []]]), [], null)[0]!.status).toBe('unknown')
+    // emptied within the year: closed, interest counted
+    const both = [...dec, ...year.slice(2).map(({ e }) => ({ wallet: W, e: { ...e, blockTs: t('2025-12-30'), amountRaw: '3010000000' } }))]
+    expect(summarizePositions(both, [], new Map([[W, []]]), [], [])[0]).toMatchObject({ status: 'closed', interest: '20' })
+  })
+
   it('without the history before the year, the same round has no opening balance', () => {
     const [p] = summarizePositions(year, [], new Map([[W, []]]))
     expect(p!.opening).toBeUndefined()

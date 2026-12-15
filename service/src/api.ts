@@ -6,8 +6,10 @@
  *   GET  /report/:id              {status, progress, summary, coverage, truncated, files}
  *   GET  /report/:id/report.json  the whole report: rows, positions, summary, coverage
  *   GET  /report/:id/<name>.csv   yieldcircle-ledger, koinly, positions
- *   GET  /report/:id/tax?jurisdiction=de|us&income=…  tax estimate for the lending income
- *        de: joint=1, church=0|8|9, other22=…   us: status=single|mfj
+ *   GET  /report/:id/tax?jurisdiction=de|us&entity=individual|corporation|fund&income=…
+ *        tax estimate for the lending income
+ *        individual de: joint=1, church=0|8|9, other22=…   individual us: status=single|mfj
+ *        corporation: income may be negative; de: hebesatz=200…1000   fund: no income
  *   GET  /report/:id/tax-report.html?…  the same estimate as a printable report for a tax consultant
  */
 import {

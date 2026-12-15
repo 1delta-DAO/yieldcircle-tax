@@ -6,11 +6,12 @@ export interface IndexUrls {
   evm: string
 }
 
-/** One page of `/accounts/:a/events`. Solana takes since/kinds/protocols; EVM takes chainId. */
+/** One page of `/accounts/:a/events`. Solana takes since/until/kinds/protocols; EVM takes chainId. */
 export async function indexEvents(urls: IndexUrls, wallet: string, family: Family, q: EventsQuery): Promise<IndexEvent[]> {
   const p = new URLSearchParams({ limit: String(q.limit) })
   if (family === 'solana') {
     if (q.since) p.set('since', q.since)
+    if (q.until) p.set('until', q.until)
     if (q.kinds?.length) p.set('kinds', q.kinds.join(','))
     if (q.protocols?.length) p.set('protocols', q.protocols.join(','))
   } else if (q.chain) p.set('chainId', String(chainIdOf(q.chain)))

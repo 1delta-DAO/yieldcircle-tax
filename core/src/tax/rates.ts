@@ -103,3 +103,55 @@ export function usMarginalRate(taxable: number, year: number, status: FilingStat
 export const US_NIIT = { rate: 0.038, single: 200000, mfj: 250000 }
 
 export const supportedTaxYears = (j: 'de' | 'us') => Object.keys(j === 'de' ? DE_TARIFF : US_BRACKETS).map(Number)
+
+// ---------- Companies (corporate income tax) ----------
+
+/**
+ * Germany, Kapitalgesellschaft: Körperschaftsteuer 15 % (§ 23 Abs. 1 KStG; it falls to 14 % in
+ * 2028 and by one point a year to 10 % in 2032), Soli 5.5 % of it with no Freigrenze (that is for
+ * natural persons only), Gewerbesteuer at 3.5 % (§ 11 Abs. 2 GewStG) times the municipality's
+ * Hebesatz, with no Freibetrag for a corporation.
+ */
+export const DE_CORP: Record<number, { kst: number }> = {
+  2025: { kst: 0.15 },
+  2026: { kst: 0.15 },
+}
+export const DE_GEWST_MESSZAHL = 0.035
+/** § 16 Abs. 4 GewStG: no municipality may set less */
+export const DE_HEBESATZ_MIN = 200
+/** used when none is given: about the national average */
+export const DE_HEBESATZ_DEFAULT = 400
+/** § 8 Nr. 1 GewStG: a quarter of financing costs above this is added back to the Gewerbeertrag */
+export const DE_GEWST_FINANCING_FREE = 200000
+
+export interface DeCorpTax {
+  kst: number
+  soli: number
+  gewst: number
+}
+
+/**
+ * Corporate taxes on a year's profit. `financing`: interest paid in it, of which 25 % above
+ * € 200,000 is added back for Gewerbesteuer. A loss (profit ≤ 0) owes nothing; loss carry-forward
+ * is not modelled.
+ */
+export function deCorpTax(profit: number, year: number, hebesatz: number, financing = 0): DeCorpTax {
+  const t = DE_CORP[year]
+  if (!t) throw new Error(`no German corporate rates for ${year}`)
+  const x = Math.floor(Math.max(0, profit))
+  const kst = Math.floor(t.kst * x * 100) / 100
+  const soli = Math.floor(0.055 * kst * 100) / 100
+  const addBack = 0.25 * Math.max(0, financing - DE_GEWST_FINANCING_FREE)
+  const ertrag = Math.floor(Math.max(0, profit + addBack) / 100) * 100
+  const gewst = Math.round(ertrag * DE_GEWST_MESSZAHL * (hebesatz / 100) * 100) / 100
+  return { kst, soli, gewst }
+}
+
+/** United States, C corporation: a flat 21 % (IRC § 11(b)). */
+export const US_CORP_RATE: Record<number, number> = { 2025: 0.21, 2026: 0.21 }
+
+export function usCorpTax(profit: number, year: number): number {
+  const r = US_CORP_RATE[year]
+  if (r === undefined) throw new Error(`no US corporate rate for ${year}`)
+  return Math.round(r * Math.max(0, profit) * 100) / 100
+}
