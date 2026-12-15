@@ -13,7 +13,7 @@ key and never calls the upstream directly.
 The configs are gitignored (they hold this account's domains); the repo has
 `wrangler.*.toml.example`, which `scripts/deploy.sh` copies on its first run. Each config declares its domain (`routes = [{ pattern = "…", custom_domain = true }]`), so a
 deploy keeps it attached. `workers.dev` and preview URLs are off: there, the edge cache would
-not apply. Browsers are let in from `https://yieldcircle.io` and the Pages test page
+not apply. Browsers are let in from `https://yieldcircle.io`, the web app `https://tax.yieldcircle.io` and the Pages test page
 `https://yieldcircle-tax-web.pages.dev` (`ALLOWED_ORIGINS`).
 
 ## Access

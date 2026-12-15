@@ -14,7 +14,7 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 COINGECKO_BASE_URL = "https://pro-api.coingecko.com/api/v3"
-ALLOWED_ORIGINS = "https://yieldcircle.io,https://yieldcircle-tax-web.pages.dev"
+ALLOWED_ORIGINS = "https://yieldcircle.io,https://tax.yieldcircle.io,https://yieldcircle-tax-web.pages.dev"
 
 # Secrets (wrangler secret put … -c wrangler.coingecko.toml): COINGECKO_API_KEY, PROXY_TOKEN (optional)
 

@@ -16,7 +16,7 @@ compatibility_flags = ["nodejs_compat"]
 SOL_INDEX_URL = "https://sol-positions.1delta.io"
 EVM_INDEX_URL = "https://positions.1delta.io"
 CACHE_SECONDS = "60"
-ALLOWED_ORIGINS = "https://yieldcircle.io,https://yieldcircle-tax-web.pages.dev"
+ALLOWED_ORIGINS = "https://yieldcircle.io,https://tax.yieldcircle.io,https://yieldcircle-tax-web.pages.dev"
 
 # Secrets (wrangler secret put … -c wrangler.positions.toml): PROXY_TOKEN (optional)
 

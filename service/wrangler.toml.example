@@ -17,7 +17,7 @@ COINGECKO_BASE_URL = "https://pro-api.coingecko.com/api/v3"
 SOL_INDEX_URL = "https://sol-positions.1delta.io"
 EVM_INDEX_URL = "https://positions.1delta.io"
 # YieldCircle's web app and the Pages test page (scripts/deploy.sh)
-ALLOWED_ORIGINS = "https://yieldcircle.io,https://yieldcircle-tax-web.pages.dev"
+ALLOWED_ORIGINS = "https://yieldcircle.io,https://tax.yieldcircle.io,https://yieldcircle-tax-web.pages.dev"
 
 # Secrets (wrangler secret put …): COINGECKO_API_KEY, SOLANA_RPC_URL, RPC_URL_<chainId>
 

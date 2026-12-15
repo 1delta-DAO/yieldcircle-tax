@@ -13,7 +13,7 @@ compatibility_flags = ["nodejs_compat"]
 # preview_urls = false
 
 [vars]
-ALLOWED_ORIGINS = "https://yieldcircle.io,https://yieldcircle-tax-web.pages.dev"
+ALLOWED_ORIGINS = "https://yieldcircle.io,https://tax.yieldcircle.io,https://yieldcircle-tax-web.pages.dev"
 
 # Secrets (wrangler secret put … -c wrangler.tax.toml): PROXY_TOKEN (optional)
 
